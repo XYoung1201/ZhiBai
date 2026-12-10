@@ -15,7 +15,6 @@ export class Pager {
     this.stage = stage; this.src = src; this.effectName = effect;
     this.cb = { onChange, onTap, onEdge, onLink, onDoubleTap };
     this.root = h('div', { class: 'pager' });
-    this.spine = h('div', { class: 'spine' });
     stage.append(this.root);
     this.cur = null; this.next = null; this.prev = null;
     this.zoom = { s: 1, x: 0, y: 0 };
@@ -45,7 +44,6 @@ export class Pager {
     this.#reset();
     const rects = this.src.rects();
     this.root.classList.toggle('spread', rects.length === 2);
-    if (rects.length === 2) { const L = rects[0], R = rects[1]; Object.assign(this.spine.style, { left: L.x + 'px', top: L.y + 'px', width: (R.x + R.w - L.x) + 'px', height: L.h + 'px' }); this.root.append(this.spine); } else this.spine.remove();
     const L = this.#layer();
     L.pos = pos;
     await this.src.fill(L.faces, pos);
@@ -63,7 +61,7 @@ export class Pager {
     this.t && this.#cleanupTransition(this.t);
     this.t = null;
     this.gen = (this.gen || 0) + 1;
-    for (const el of [...this.root.children]) if (el !== this.cur?.el && el !== this.spine) el.remove();
+    for (const el of [...this.root.children]) if (el !== this.cur?.el) el.remove();
     for (const s of ['prev', 'next']) { this[s]?.layer && this.#drop(this[s].layer); this[s] = null; }
     this.#resetZoom(false);
   }
@@ -320,8 +318,6 @@ export class Pager {
     el.style.transformOrigin = '0 0';
     const tf = this.zoom.s === 1 ? '' : `translate(${this.zoom.x}px, ${this.zoom.y}px) scale(${this.zoom.s})`;
     el.style.transform = tf;
-    // 中缝随书页一起缩放平移，而不是钉在屏幕正中
-    Object.assign(this.spine.style, { transition: el.style.transition, transformOrigin: `${-parseFloat(this.spine.style.left || 0)}px ${-parseFloat(this.spine.style.top || 0)}px`, transform: tf });
     this.root.classList.toggle('zoomed', this.zoom.s > 1.01);
   }
   #resetZoom(animated) {

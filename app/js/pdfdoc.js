@@ -14,10 +14,17 @@ const MAX_PX = (navigator.deviceMemory && navigator.deviceMemory <= 4) || /iP(ho
 
 export class PdfDoc {
   kind = 'pdf';
-  static async open(source, { onProgress } = {}) {
+  // source：{ data } 整个文件；{ url } 由 pdf.js 分段请求；{ blocks } 从本机分块缓存按需读（见 cache.js）
+  static async open(source, { onProgress, signal } = {}) {
     const pdfjs = await loadPdfjs();
+    let range = null;
+    if (source.blocks) {
+      const src = source.blocks;
+      range = new pdfjs.PDFDataRangeTransport(src.size, null);
+      range.requestDataRange = (begin, end) => src.read(begin, end, signal).then(buf => range.onDataRange(begin, buf), e => console.warn('pdf range', e));
+    }
     const task = pdfjs.getDocument({
-      ...(source.url ? { url: source.url, withCredentials: true } : { data: source.data }),
+      ...(range ? { range } : source.url ? { url: source.url, withCredentials: true } : { data: source.data }),
       cMapUrl: abs('vendor/pdfjs/cmaps/'), cMapPacked: true,
       standardFontDataUrl: abs('vendor/pdfjs/standard_fonts/'),
       wasmUrl: abs('vendor/pdfjs/wasm/'), iccUrl: abs('vendor/pdfjs/iccs/'),
@@ -25,7 +32,11 @@ export class PdfDoc {
       isEvalSupported: false, enableXfa: false,
     });
     if (onProgress) task.onProgress = ({ loaded, total }) => total && onProgress(loaded / total);
-    const pdf = await task.promise;
+    const stop = () => task.destroy();
+    signal?.addEventListener('abort', stop, { once: true });
+    let pdf;
+    try { pdf = await task.promise; } finally { signal?.removeEventListener('abort', stop); }
+    if (signal?.aborted) { pdf.destroy?.(); throw Object.assign(new Error('已取消'), { name: 'AbortError' }); }
     const d = new PdfDoc(pdf, pdfjs);
     await d.#init();
     return d;

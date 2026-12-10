@@ -28,7 +28,7 @@ export const DEFAULTS = {
 };
 
 const CHUNK = 8 * 1024 * 1024;
-const CHUNKED_OVER = 64 * 1024 * 1024;
+const CHUNKED_OVER = 16 * 1024 * 1024; // 超过 16 MB 分片上传：断线、刷新页面后都能从断点续传
 const uid32 = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('');
 
 const api = {
@@ -58,10 +58,14 @@ const api = {
       catch (e) { if (i >= tries || (e.status && e.status < 500 && e.status !== 409)) throw e; await new Promise(r => setTimeout(r, 1500)); }
     }
   },
-  // 分片上传：每片 8 MB 依次追加，单片失败最多重试 4 次；服务器回报的已收字节数就是续传位置
-  async uploadChunked(file, onProgress, md5) {
-    const id = crypto.randomUUID?.() || uid32();
+  // 分片上传：每片 8 MB 依次追加，单片失败最多重试 6 次；服务器回报的已收字节数就是续传位置。
+  // 上传编号由文件 MD5 决定：同一份文件中断后再传（哪怕刷新了页面），服务器上已收的部分直接接着用。
+  async uploadChunked(file, onProgress, md5, again = true) {
+    const id = md5 ? md5.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : (crypto.randomUUID?.() || uid32());
     let offset = 0, fails = 0;
+    // 先问一下服务器已经收到多少（offset 不符时服务器回 409 和已收字节数）
+    try { const r = await fetch(`api/chunk/${id}?offset=-1`, { method: 'PUT', credentials: 'same-origin', body: '' }); const j = await r.json().catch(() => ({})); if (Number.isFinite(j.size) && j.size <= file.size) offset = j.size; } catch {}
+    if (offset) onProgress?.(offset / file.size);
     while (offset < file.size) {
       const end = Math.min(file.size, offset + CHUNK);
       try {
@@ -72,11 +76,19 @@ const api = {
         offset = j.size ?? end; fails = 0;
         onProgress?.(offset / file.size);
       } catch (e) {
-        if ((e.status && e.status < 500) || ++fails > 4) { fetch(`api/chunk/${id}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => {}); throw e; }
-        await new Promise(r => setTimeout(r, 1000 * fails));
+        // 网络问题不删服务器上的半成品，下次可以接着传
+        if (e.status && e.status < 500) { fetch(`api/chunk/${id}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => {}); throw e; }
+        if (++fails > 6) throw e;
+        await new Promise(r => setTimeout(r, Math.min(15000, 1000 * 2 ** (fails - 1))));
       }
     }
-    return api.req(`chunk/${id}?name=${encodeURIComponent(file.name)}&size=${file.size}` + (md5 ? '&md5=' + md5 : ''), { method: 'POST' });
+    try {
+      return await api.req(`chunk/${id}?name=${encodeURIComponent(file.name)}&size=${file.size}` + (md5 ? '&md5=' + md5 : ''), { method: 'POST' });
+    } catch (e) {
+      // 合并后 MD5 对不上（服务器已删掉半成品）：从头重传一次
+      if (e.status === 409 && again) return api.uploadChunked(file, onProgress, md5, false);
+      throw e;
+    }
   },
   uploadOnce(file, onProgress, md5) {
     return new Promise((resolve, reject) => {
@@ -217,7 +229,7 @@ class Store extends Emitter {
   async addLocal(file, meta) {
     const id = await contentId(file);
     if (this.books.has(id)) return { id, existed: true };
-    const book = { id, title: meta.title, author: meta.author || '', format: meta.format, size: file.size, added: Date.now(), category: meta.category || '', local: true, name: file.name };
+    const book = { id, title: meta.title, author: meta.author || '', format: meta.format, size: file.size, added: Date.now(), category: meta.category || '', summary: meta.summary || undefined, local: true, name: file.name };
     await db.put('files', id, file);
     await db.put('books', id, book);
     this.books.set(id, book);

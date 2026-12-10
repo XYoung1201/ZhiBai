@@ -23,6 +23,7 @@ async function open(book, fromCover, { push = true, animate = true } = {}) {
   if (animate) await openBook(fromCover, paperColor(), painted, () => readRoot.classList.remove('pre-open'));
   else await painted;
   readRoot.classList.remove('pre-open');
+  if (current !== book) return; // 取书途中已经点了取消
   libRoot.inert = true;
   // 阅读时把书架整个收起：手机浏览器里，身后那张长长的书架会被手指带着滚动、缩放
   libY = scrollY;

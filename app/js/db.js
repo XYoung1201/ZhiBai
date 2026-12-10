@@ -1,6 +1,6 @@
-// IndexedDB：本机书籍文件、书目、封面、阅读状态、设置
-const NAME = 'zhibai', VER = 1;
-const STORES = ['files', 'books', 'covers', 'state', 'kv'];
+// IndexedDB：本机书籍文件、书目、封面、阅读状态、设置；blocks 是云端书籍的分块缓存（见 cache.js）
+const NAME = 'zhibai', VER = 2;
+const STORES = ['files', 'books', 'covers', 'state', 'kv', 'blocks'];
 let dbp;
 
 function open() {
@@ -8,7 +8,7 @@ function open() {
   dbp = new Promise((resolve, reject) => {
     const req = indexedDB.open(NAME, VER);
     req.onupgradeneeded = () => { for (const s of STORES) if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s); };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => { req.result.onversionchange = () => { req.result.close(); dbp = null; }; resolve(req.result); };
     req.onerror = () => reject(req.error);
   });
   return dbp;
@@ -22,6 +22,7 @@ async function tx(store, mode, fn) {
 }
 
 export const db = {
+  open,
   get: (s, k) => tx(s, 'readonly', o => o.get(k)),
   put: (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)),
   del: (s, k) => tx(s, 'readwrite', o => o.delete(k)),

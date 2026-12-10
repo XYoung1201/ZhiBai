@@ -2,6 +2,7 @@
 // 这里为服务器读不了的格式（旧版 .doc、HUFF 压缩的 MOBI 等）和仅在本机的书补算。挑段规则与 server/build-catalog.mjs 一致。
 import { store, api } from './store.js';
 import { openFlowBook } from './formats.js';
+import { source as cacheSource, fetchBook } from './cache.js';
 
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ', mdash: '—', ndash: '–', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’', hellip: '…', middot: '·', bull: '•' };
 const decodeEnt = s => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
@@ -76,7 +77,9 @@ function pdfPageParas(items) {
 
 async function pdfSummary(b, blob) {
   const { PdfDoc } = await import('./pdfdoc.js');
-  const pdf = blob ? await PdfDoc.open({ data: new Uint8Array(await blob.arrayBuffer()) }) : await PdfDoc.open({ url: api.fileUrl(b.id) });
+  const pdf = blob ? await PdfDoc.open({ data: new Uint8Array(await blob.arrayBuffer()) })
+    : b.size ? await PdfDoc.open({ blocks: await cacheSource(b, api.fileUrl(b.id)) }) // 读到的块顺便留在缓存里
+    : await PdfDoc.open({ url: api.fileUrl(b.id) });
   try {
     const seen = [];
     for (let i = 0; i < Math.min(pdf.n, 30); i++) {
@@ -92,6 +95,7 @@ async function pdfSummary(b, blob) {
 export async function extractSummary(b) {
   let blob = b.local ? await store.localFile(b.id) : null;
   if (b.format === 'pdf') return pdfSummary(b, blob);
+  if (!blob) blob = await fetchBook(b, api.fileUrl(b.id));
   if (!blob) {
     const r = await fetch(api.fileUrl(b.id), { credentials: 'same-origin' });
     if (!r.ok) throw new Error('取书失败');

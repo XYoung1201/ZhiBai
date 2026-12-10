@@ -1,7 +1,7 @@
 // 书架：继续阅读、分类、即时搜索（含拼音首字母）、丛书叠放、导入、书籍详情
 import { h, $, $$, icon, clamp, debounce, toast, fmtSize, fmtDuration, pct, relTime, fuzzy, markRanges, strHash, pickFiles, onLongPress, isTouch, esc, sleep } from './util.js';
 import { store, api } from './store.js';
-import { ACCEPT, formatOf, peekMeta } from './formats.js';
+import { ACCEPT, formatOf, peekMeta, metaFromName } from './formats.js';
 import { md5Blob } from './md5.js';
 import { fromClipboard, fromDataTransfer, textToFile } from './clipboard.js';
 import { toggleNight } from './reader.js';
@@ -311,7 +311,7 @@ export class Library {
     const acts = h('div', { class: 'info-acts' },
       h('button', { class: 'btn', html: icon('play') + `<span>${p ? '继续阅读' : '开始阅读'}</span>`, onclick: () => { this.closeSheet(); this.onOpen(b, null); } }),
       p ? h('button', { class: 'btn ghost', onclick: () => { store.setProgress(b.id, { pos: null, pct: 0, label: '' }); this.closeSheet(); this.onOpen(b, null); } }, '从头读') : null,
-      b.local && !b.cloud && store.authed ? h('button', { class: 'btn ghost', html: icon('cloud') + '<span>存入云端</span>', onclick: async () => { const f = await store.localFile(b.id); if (f) { this.closeSheet(); this.#upload([new File([f], b.name || `${b.title}.${b.format}`)]); } } }) : null,
+      b.local && !b.cloud && store.authed ? h('button', { class: 'btn ghost', html: icon('cloud') + '<span>存入云端</span>', onclick: async () => { const f = await store.localFile(b.id); if (f) { this.closeSheet(); this.#upload([{ file: new File([f], b.name || `${b.title}.${b.format}`), title: b.title, author: b.author || '', category: b.category && b.category !== LOCAL_CAT ? b.category : '', summary: b.summary || '' }]); } } }) : null,
       b.local ? h('button', { class: 'btn ghost danger', html: icon('trash') + `<span>${b.cloud ? '删除本机副本' : '从本机移除'}</span>`, onclick: async () => { if (!b.cloud && !confirm(`从本机移除《${b.title}》？阅读记录会保留。`)) return; await store.removeLocal(b.id); this.closeSheet(); toast('已移除'); } }) : null,
       b.cloud && store.authed ? h('button', { class: 'btn ghost danger', html: icon('trash') + '<span>移出云端书库</span>', onclick: async () => { if (!confirm(`将《${b.title}》移出云端书库？\n文件会移到服务器的回收目录，可找回。`)) return; try { await api.remove(b.id); await store.refresh(); this.closeSheet(); toast('已移出'); } catch (e) { toast('操作失败：' + e.message); } } }) : null,
     );
@@ -342,6 +342,7 @@ export class Library {
   // ---------- 通用抽屉 ----------
   openSheet(content, cls = '') {
     const sh = this.ui.sheet;
+    const cb = this.onSheetClose; this.onSheetClose = null; cb?.(); // 换内容也算关掉了上一个
     sh.className = 'lib-sheet ' + cls;
     sh.replaceChildren(h('div', { class: 'grab' }), content);
     sh.scrollTop = 0;
@@ -352,6 +353,7 @@ export class Library {
   }
   closeSheet() {
     const sh = this.ui.sheet;
+    const cb = this.onSheetClose; this.onSheetClose = null; cb?.();
     sh.classList.remove('open'); sh.style.transform = ''; this.root.classList.remove('sheet-open');
     this.#lockPage(false);
   }
@@ -389,40 +391,136 @@ export class Library {
     files = files.filter(f => formatOf(f.name));
     if (!files.length) { toast('没有可识别的书籍文件'); return; }
     const toCloud = store.authed && localStorage.getItem('zb-upload') !== '0';
-    if (toCloud) return this.#upload(files);
+    // 先逐本确认书名、作者、分类和简介
+    const items = await this.#prepare(files, toCloud);
+    if (!items?.length) return;
+    if (toCloud) return this.#upload(items);
     let added = 0, dup = 0;
-    const tray = this.#tray(`正在放上书架 0 / ${files.length}`);
-    for (const [i, f] of files.entries()) {
+    const tray = this.#tray(`正在放上书架 0 / ${items.length}`);
+    for (const [i, it] of items.entries()) {
       try {
-        const meta = await peekMeta(f);
-        const { id, existed } = await store.addLocal(f, meta);
+        const meta = it.meta || await peekMeta(it.file);
+        const { id, existed } = await store.addLocal(it.file, { ...meta, title: it.title || meta.title, author: it.author, category: it.category, summary: it.summary || undefined });
         if (existed) dup++; else { added++; if (meta.cover) await store.saveCover(id, meta.cover); }
       } catch (e) { console.warn(e); }
-      tray.set(`正在放上书架 ${i + 1} / ${files.length}`, (i + 1) / files.length);
+      tray.set(`正在放上书架 ${i + 1} / ${items.length}`, (i + 1) / items.length);
     }
     tray.done(added ? `放好了 ${added} 本` + (dup ? `，${dup} 本已在架上` : '') : dup ? '这些书已在架上' : '没能导入');
     this.render();
   }
-  async #upload(files) {
-    const tray = this.#tray(`上传到云端 0 / ${files.length}`);
-    let done = 0, dup = 0;
-    for (const [i, f] of files.entries()) {
-      const short = f.name.replace(/\.[^.]+$/, '').slice(0, 16);
+
+  // 导入 / 上传前的整理单：每本书一张卡片，可改书名、作者，选择或新建分类，写简介。点「开始」返回整理好的条目，关掉返回 null
+  #prepare(files, toCloud) {
+    const cats = [...new Set([...store.categories, ...this.#books().map(x => x.category).filter(Boolean)])].filter(c => c !== LOCAL_CAT);
+    const selects = [];
+    const catSelect = (value, onPick) => {
+      const sel = h('select', { class: 'select', 'aria-label': '分类' });
+      const fill = v => sel.replaceChildren(h('option', { value: '' }, '未分类'), ...cats.map(c => h('option', { value: c, selected: c === v }, c)), h('option', { value: '__new' }, '＋ 新分类…'));
+      fill(value); sel.dataset.v = value || '';
+      sel.refill = () => fill(sel.dataset.v);
+      sel.onchange = () => {
+        let v = sel.value;
+        if (v === '__new') {
+          v = (prompt('新分类名称') || '').trim().slice(0, 20);
+          if (!v) { sel.value = sel.dataset.v; return; }
+          if (!cats.includes(v)) { cats.push(v); selects.forEach(x => x !== sel && x.refill()); }
+          fill(v);
+        }
+        sel.dataset.v = v; sel.value = v;
+        onPick?.(v);
+      };
+      selects.push(sel);
+      return sel;
+    };
+    const items = files.map(file => {
+      const base = metaFromName(file.name);
+      const it = { file, title: base.title, author: base.author, category: this.cat !== '全部' && this.cat !== LOCAL_CAT && cats.includes(this.cat) ? this.cat : '', summary: '', touched: {} };
+      const field = (k, el) => { el.addEventListener('input', () => { it[k] = el.value.trim(); it.touched[k] = true; }); return el; };
+      it.titleEl = field('title', h('input', { class: 'prep-input title', value: it.title, placeholder: '书名', 'aria-label': '书名', maxlength: 200 }));
+      it.authorEl = field('author', h('input', { class: 'prep-input', value: it.author, placeholder: '作者（可留空）', 'aria-label': '作者', maxlength: 200 }));
+      it.catEl = catSelect(it.category, v => { it.category = v; });
+      it.sumEl = field('summary', h('textarea', { class: 'prep-input sum', rows: 2, placeholder: '简介（可留空，留空时取书中第一段正文）', 'aria-label': '简介', maxlength: 600 }));
+      it.el = h('li', { class: 'prep-item' },
+        h('div', { class: 'prep-file' }, h('span', { class: 'prep-fmt' }, FORMAT_NAME[formatOf(file.name)] || formatOf(file.name)), h('span', { class: 'prep-name', title: file.name }, file.name), h('span', { class: 'prep-size' }, fmtSize(file.size)),
+          files.length > 1 ? h('button', { class: 'ib sm', 'aria-label': '不导入这本', title: '不导入这本', html: icon('close'), onclick: () => { it.skip = true; it.el.remove(); count(); } }) : null),
+        it.titleEl, h('div', { class: 'prep-row' }, it.authorEl, h('label', { class: 'cat-pick' }, h('span', null, '分类'), it.catEl)), it.sumEl);
+      return it;
+    });
+    const live = () => items.filter(x => !x.skip);
+    const go = h('button', { class: 'btn' });
+    const count = () => { const n = live().length; go.textContent = n ? (toCloud ? `存入云端 ${n} 本` : `放上书架 ${n} 本`) : '没有要导入的书'; go.disabled = !n; head.querySelector('b').textContent = `整理 ${n} 本书`; };
+    const all = catSelect('', v => live().forEach(x => { x.category = v; x.catEl.dataset.v = v; x.catEl.refill(); x.catEl.value = v; }));
+    const head = h('div', { class: 'sheet-head' }, h('div', null, h('b'), h('span', null, toCloud ? '上传到云端书库，多端可读' : '只放在这台设备的书架上')), h('button', { class: 'ib sm', 'aria-label': '关闭', html: icon('close'), onclick: () => this.closeSheet() }));
+    const body = h('div', { class: 'prep' }, head,
+      files.length > 1 ? h('div', { class: 'prep-all' }, h('span', null, '全部归入'), all) : null,
+      h('ul', { class: 'prep-list' }, items.map(x => x.el)),
+      h('div', { class: 'prep-acts' }, h('button', { class: 'btn ghost', onclick: () => this.closeSheet() }, '取消'), go));
+    count();
+    // 从书里读出书名、作者（EPUB、MOBI 等），用户还没改过的栏位才填
+    (async () => {
+      for (const it of items) {
+        if (it.skip || it.file.size > 300 * 1024 * 1024) continue;
+        try {
+          const m = it.meta = await peekMeta(it.file);
+          if (m.title && !it.touched.title) { it.title = m.title; it.titleEl.value = m.title; }
+          if (m.author && !it.touched.author) { it.author = m.author; it.authorEl.value = m.author; }
+        } catch {}
+      }
+    })();
+    return new Promise(resolve => {
+      go.onclick = () => {
+        const out = live().map(({ file, title, author, category, summary, meta }) => ({ file, title: title || metaFromName(file.name).title, author, category, summary, meta }));
+        this.onSheetClose = null; this.closeSheet(); resolve(out);
+      };
+      this.openSheet(body, 'prep-sheet' + (files.length > 1 ? ' wide' : ''));
+      this.onSheetClose = () => resolve(null);
+      setTimeout(() => files.length === 1 && it0()?.focus(), 200);
+      const it0 = () => items[0]?.titleEl;
+    });
+  }
+
+  // 多本同时上传（最多 3 本并行），每本：算 MD5 → 问服务器是否已有 → 上传（大文件分片续传）→ 写入书名、分类、简介
+  async #upload(items) {
+    const n = items.length;
+    const tray = this.#tray(`上传到云端 0 / ${n}`);
+    const prog = new Array(n).fill(0);
+    let done = 0, dup = 0, fail = 0, finished = 0, active = '';
+    const show = () => tray.set(`上传到云端 ${finished} / ${n}` + (active ? ` · ${active}` : ''), prog.reduce((a, b) => a + b, 0) / n);
+    const one = async (it, i) => {
+      const f = it.file, short = (it.title || f.name).slice(0, 14);
       try {
         // 先算整个文件的 MD5 问服务器：已有同一份就不再上传
-        const md5 = await md5Blob(f, p => tray.set(`核对《${short}》 ${Math.round(p * 100)}%`, (i + p * .1) / files.length));
+        const md5 = await md5Blob(f, p => { prog[i] = p * .1; active = `核对《${short}》`; show(); });
         const have = await api.exists(md5).catch(() => ({}));
-        if (have.book) { dup++; continue; }
-        // 超过 64 MB 的文件自动分片上传，不再受单个请求大小的限制
-        const r = await api.upload(f, p => tray.set(`上传《${short}》 ${Math.round(p * 100)}%`, (i + .1 + p * .9) / files.length), md5);
-        if (r.existed) { dup++; continue; }
-        done++;
-        // 服务器没能取到封面（缺少工具、格式特殊）时，用浏览器解析出的封面补上
-        if (r.book && !r.book.cover) peekMeta(f).then(m => m.cover && api.postCover(r.book.id, m.cover)).catch(() => {});
-      } catch (e) { toast(`${f.name} 上传失败：${e.message}`); }
-    }
+        let book = have.book, existed = !!book;
+        if (!book) {
+          const r = await api.upload(f, p => { prog[i] = .1 + p * .9; active = `《${short}》 ${Math.round(p * 100)}%`; show(); }, md5);
+          book = r.book; existed = !!r.existed;
+        }
+        if (existed) dup++; else done++;
+        // 写入整理单里的信息（书库里已有的书，只补它没有的分类和简介）
+        if (book) {
+          const patch = {};
+          if (!existed) {
+            if (it.title && it.title !== book.title) patch.title = it.title;
+            if ((it.author || '') !== (book.author || '')) patch.author = it.author || '';
+            if (it.category) patch.category = it.category;
+            if (it.summary) patch.summary = it.summary;
+          } else {
+            if (it.category && !book.category) patch.category = it.category;
+            if (it.summary && !book.summary) patch.summary = it.summary;
+          }
+          if (Object.keys(patch).length) await api.setMeta(book.id, patch).catch(() => {});
+          // 服务器没能取到封面（缺少工具、格式特殊）时，用浏览器解析出的封面补上
+          if (!existed && !book.cover) Promise.resolve(it.meta || peekMeta(f)).then(m => m.cover && api.postCover(book.id, m.cover)).catch(() => {});
+        }
+      } catch (e) { fail++; toast(`${f.name} 上传失败：${e.message}`); }
+      prog[i] = 1; finished++; show();
+    };
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, n) }, async () => { while (next < n) { const i = next++; await one(items[i], i); } }));
     await store.refresh();
-    tray.done([done || !dup ? `已存入云端 ${done} 本` : '', dup ? `${dup} 本书库里已有（文件 MD5 相同），没有重复上传` : ''].filter(Boolean).join('；'));
+    tray.done([done || (!dup && !fail) ? `已存入云端 ${done} 本` : '', dup ? `${dup} 本书库里已有（文件 MD5 相同），没有重复上传` : '', fail ? `${fail} 本失败，再传一次会从断点接着传` : ''].filter(Boolean).join('；'));
     this.render();
   }
   // ---------- 从粘贴板导入 ----------

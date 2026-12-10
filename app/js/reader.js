@@ -10,6 +10,7 @@ import { selectionQuads, mergeImported, exportPdf, tidy } from './annot.js';
 import { applyTheme, effectiveTheme, THEMES } from './theme.js';
 import { fragmentToMarkdown, texOf, copyText, makeZip, saveBlob } from './mdcopy.js';
 import { autoMode, autoFontSize } from './layout.js';
+import { source as cacheSource, fetchBook, prefetch, cachedBlob } from './cache.js';
 
 const TURNS = [['curl', '仿真'], ['cover', '覆盖'], ['slide', '平移'], ['fade', '淡入']];
 const AUTO_PAGE_SEC = [0, 45, 28, 16];   // 自动翻页：每页停留秒数（慢 / 中 / 快）
@@ -40,6 +41,8 @@ export class Reader {
   // ================= 打开 / 关闭 =================
   async open(book, { onFirstPaint, pdf } = {}) {
     const token = this.token = uid();
+    this.loadCtl?.abort();
+    const ctl = this.loadCtl = new AbortController();
     this.book = book;
     this.root.hidden = false;
     this.root.classList.remove('chrome', 'ended');
@@ -47,12 +50,15 @@ export class Reader {
     this.ui.title.textContent = book.title;
     this.ui.sub.textContent = book.author || '';
     this.ui.loadMsg.textContent = '';
+    this.ui.loadCancel.textContent = '取消';
     this.#closeSheets();
     document.documentElement.classList.add('reading');
     applyTheme(store.settings);
     this.#applyType();
+    // 取书较慢时先把加载页（进度与「取消」）亮出来，不让开书动画一直挡着
+    const slow = setTimeout(() => onFirstPaint?.(), 700);
     try {
-      const doc = await this.#load(book, token, pdf);
+      const doc = await this.#load(book, token, pdf, ctl.signal);
       if (token !== this.token) { doc.destroy?.(); return; }
       this.doc = doc;
       this.root.dataset.kind = doc.kind;
@@ -71,22 +77,30 @@ export class Reader {
       if (doc.kind === 'flow') setTimeout(() => doc.ensureSizes().then(() => this.doc === doc && this.#updateUI()), 300);
       this.#hint();
     } catch (e) {
+      if (token !== this.token || e.name === 'AbortError') return;
       console.error(e);
-      if (token !== this.token) return;
       this.ui.loadMsg.textContent = '这本书没能打开：' + (e.message || e);
       this.root.classList.add('failed');
+      this.ui.loadCancel.textContent = '回到书架';
       onFirstPaint?.();
       throw e;
-    }
+    } finally { clearTimeout(slow); }
   }
 
-  async #load(book, token, reuse) {
+  async #load(book, token, reuse, signal) {
     const fmt = book.format;
     const progress = (f, what = '取书') => { if (token === this.token) this.ui.loadMsg.textContent = f > .02 && f < 1 ? `正在${what} ${Math.round(f * 100)}%` : ''; };
     if (fmt === 'pdf') {
       let pdf = reuse;
-      if (!pdf && book.local) { const blob = await store.localFile(book.id); if (blob) pdf = await PdfDoc.open({ data: new Uint8Array(await blob.arrayBuffer()) }); }
-      if (!pdf) pdf = await PdfDoc.open({ url: api.fileUrl(book.id) }, { onProgress: progress });
+      if (!pdf && book.local) { const blob = await store.localFile(book.id); if (blob) pdf = await PdfDoc.open({ data: new Uint8Array(await blob.arrayBuffer()) }, { signal }); }
+      // 云端 PDF：从本机分块缓存按需读，缺的块才联网；打开后空闲时在后台把整本补齐
+      if (!pdf && book.size) {
+        const src = await cacheSource(book, api.fileUrl(book.id));
+        if (!src.done) this.ui.loadMsg.textContent = '正在取书…';
+        pdf = await PdfDoc.open({ blocks: src }, { signal });
+        prefetch(src);
+      }
+      if (!pdf) pdf = await PdfDoc.open({ url: api.fileUrl(book.id) }, { onProgress: progress, signal });
       if (!book.cover && !book.localCover) pdf.coverBlob().then(c => c && store.saveCover(book.id, c).then(() => store.emit('books'))).catch(() => {});
       if (!store.pref(book.id).reflow) return pdf;
       const fb = await pdfToBook(pdf, book, f => progress(f, '重排'));
@@ -96,7 +110,9 @@ export class Reader {
       return new FlowDoc(fb, this.stage);
     }
     let blob = book.local ? await store.localFile(book.id) : null;
-    if (!blob) blob = await fetchWithProgress(api.fileUrl(book.id), progress);
+    if (!blob) blob = await fetchBook(book, api.fileUrl(book.id), { onProgress: progress, signal });
+    if (!blob) blob = await fetchWithProgress(api.fileUrl(book.id), progress, signal);
+    if (signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' });
     const fb = await openFlowBook(blob, { name: book.name || book.path || ('book.' + fmt), format: fmt, title: book.title, author: book.author });
     if (!book.cover && !book.localCover) fb.getCover?.().then(c => c && store.saveCover(book.id, c).then(() => store.emit('books')));
     return new FlowDoc(fb, this.stage);
@@ -154,6 +170,7 @@ export class Reader {
 
   async close() {
     this.token = null;
+    this.loadCtl?.abort(); this.loadCtl = null;
     this.#stopAuto(true); this.#stopTts(true);
     this.#endSession();
     this.#saveNow();
@@ -691,7 +708,7 @@ export class Reader {
   }
   #pendingSize = debounce(v => this.#setSize(v), 220);
 
-  // ---------- 更多：统计、自动翻页、听书、跳转、全屏… ----------
+  // ---------- 更多：统计、自动翻页、听书、跳转… ----------
   #renderMorePanel() {
     const b = this.book, s = store.settings, flow = this.doc?.kind === 'flow';
     const p = this.#progress(), read = store.readingTime(b.id);
@@ -707,7 +724,6 @@ export class Reader {
       tile('search', '书内搜索', () => this.#openSearch()),
       tile('auto', this.autoT ? '停止自动翻页' : '自动翻页', () => { this.autoT ? this.#stopAuto() : this.#startAuto(); }, { on: !!this.autoT }),
       tile('volume', this.tts ? '停止听书' : '听书', () => { this.tts ? this.#stopTts() : this.#startTts(); }, { on: !!this.tts, disabled: !canTts, title: canTts ? '' : 'PDF 原版不能朗读，可在排版里切到「重排」' }),
-      tile(document.fullscreenElement ? 'shrink' : 'expand', document.fullscreenElement ? '退出全屏' : '全屏', () => { this.#fullscreen(); setTimeout(() => this.sheet === 'more' && this.#renderMorePanel(), 300); }),
       tile('sun', s.keepAwake ? '常亮：开' : '常亮：关', () => { store.set({ keepAwake: !s.keepAwake }); this.#renderMorePanel(); }, { on: s.keepAwake }),
       tile('link', '复制链接', async () => { const ok = await copyText(location.href.split('#')[0] + '#/b/' + b.id); toast(ok ? '已复制这本书的链接（需在同一书库打开）' : '复制失败'); }),
       tile('download', '下载原书', () => this.#downloadOriginal()),
@@ -741,6 +757,8 @@ export class Reader {
     try {
       const local = b.local ? await store.localFile(b.id) : null;
       if (local) return saveBlob(local, name);
+      const cached = b.cloud ? await cachedBlob(b) : null; // 已缓存在本机：不必再下载一遍
+      if (cached) return saveBlob(cached, name);
       if (b.cloud) { const a = h('a', { href: api.fileUrl(b.id), download: name }); document.body.append(a); a.click(); a.remove(); return; }
       toast('找不到这本书的文件');
     } catch (e) { toast('下载失败：' + e.message); }
@@ -942,6 +960,14 @@ export class Reader {
   #wire() {
     const ui = this.ui;
     ui.back.onclick = () => this.onExit?.();
+    ui.loadCancel.onclick = () => this.onExit?.();
+    // 全屏放在底部一级菜单；不支持全屏的设备（如 iPhone）不显示
+    if (!document.documentElement.requestFullscreen || document.fullscreenEnabled === false) ui.fullBtn.hidden = true;
+    addEventListener('fullscreenchange', () => {
+      const on = !!document.fullscreenElement;
+      ui.fullBtn.innerHTML = icon(on ? 'shrink' : 'expand') + `<span>${on ? '退出全屏' : '全屏'}</span>`;
+      ui.fullBtn.classList.toggle('on', on);
+    }); // 取书、解析途中随时退回书架；已取到的部分留在缓存里，下次接着取
     ui.searchBtn.onclick = () => this.#openSearch();
     ui.markBtn.onclick = () => this.toggleMark();
     ui.prevCh.onclick = () => this.#jumpChapter(-1);
@@ -1088,8 +1114,8 @@ export function toggleNight() {
 function copy(c) { const d = document.createElement('canvas'); d.width = c.width; d.height = c.height; d.getContext('2d').drawImage(c, 0, 0); return d; }
 function textAt(t, off, n) { let s = ''; for (let i = 0; i < t.nodes.length && s.length < n + off - (t.starts[i] || 0); i++) { if (t.starts[i] + t.nodes[i].length < off) continue; s += t.nodes[i].data.slice(Math.max(0, off - t.starts[i])); } return s.replace(/\s+/g, ' ').trim().slice(0, n); }
 
-async function fetchWithProgress(url, onProgress) {
-  const res = await fetch(url, { credentials: 'same-origin' });
+async function fetchWithProgress(url, onProgress, signal) {
+  const res = await fetch(url, { credentials: 'same-origin', signal });
   if (!res.ok) throw new Error(res.status === 401 ? '需要书库钥匙' : '取书失败（' + res.status + '）');
   const total = +res.headers.get('content-length') || 0;
   if (!res.body || !total) return res.blob();
@@ -1133,6 +1159,7 @@ const TEMPLATE = `
     <button class="tool" data-act="toc">${icon('toc')}<span>目录</span></button>
     <button class="tool" data-act="type">${icon('type')}<span>排版</span></button>
     <button class="tool" data-act="night">${icon('moon')}<span>夜读</span></button>
+    <button class="tool" data-act="full" data-ref="fullBtn">${icon('expand')}<span>全屏</span></button>
     <button class="tool" data-act="more">${icon('more')}<span>更多</span></button>
   </nav>
 </footer>
@@ -1169,7 +1196,7 @@ const TEMPLATE = `
   <button class="ib sm" data-z="in" aria-label="放大">${icon('plus')}</button>
 </div>
 <button class="pill r-return" data-ref="ret"></button>
-<div class="r-loading"><div class="ink-drop"><i></i><i></i><i></i></div><span data-ref="loadMsg"></span></div>
+<div class="r-loading"><div class="ink-drop"><i></i><i></i><i></i></div><span data-ref="loadMsg"></span><button class="btn ghost sm r-cancel" data-ref="loadCancel">取消</button></div>
 <div class="r-end" role="dialog" aria-label="读完了">
   <div class="end-card">
     <div class="end-mark"></div>

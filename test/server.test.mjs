@@ -124,3 +124,19 @@ test('分片上传：坏 id、MD5 不符与放弃', async () => {
   assert.equal((await api(`chunk/${id2}`, { method: 'DELETE' })).status, 200);
   assert.equal((await api(`chunk/${id2}?name=a.md`, { method: 'POST' })).status, 404);
 });
+
+test('分片上传可按 MD5 编号续传：offset=-1 询问已收字节数', async () => {
+  const body = txt('续传测试'.repeat(20000));
+  const sum = md5(body);
+  const id = sum.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+  let j = await (await api(`chunk/${id}?offset=-1`, { method: 'PUT', body: '' })).json();
+  assert.equal(j.size, 0);
+  await api(`chunk/${id}?offset=0`, { method: 'PUT', body: body.subarray(0, 50000) });
+  // 「刷新页面」后重新询问：从 50000 接着传
+  j = await (await api(`chunk/${id}?offset=-1`, { method: 'PUT', body: '' })).json();
+  assert.equal(j.size, 50000);
+  await api(`chunk/${id}?offset=50000`, { method: 'PUT', body: body.subarray(50000) });
+  const r = await (await api(`chunk/${id}?name=resume.md&size=${body.length}&md5=${sum}`, { method: 'POST' })).json();
+  assert.ok(r.ok);
+  assert.equal(r.book.md5, sum);
+});
