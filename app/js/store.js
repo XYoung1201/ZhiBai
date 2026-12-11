@@ -132,9 +132,16 @@ class Store extends Emitter {
     for (const [id, b] of await db.entries('books')) this.books.set(id, { ...b, id, local: true });
     const cached = await db.get('kv', 'catalog');
     if (cached) this.#applyCatalog(cached, false);
-    const s = await api.session();
-    this.authed = !!s.authed; this.offline = !!s.offline;
+    // 先按上次的登录状态出书架，再在后台确认：经 CDN 一次往返要两三秒，不让它挡住启动
+    this.authed = localStorage.getItem('zb-authed') === '1';
     if (this.authed) this.refresh();
+    api.session().then(s => {
+      const was = this.authed;
+      this.authed = !!s.authed; this.offline = !!s.offline;
+      if (!s.offline) localStorage.setItem('zb-authed', s.authed ? '1' : '0');
+      if (s.offline) { this.authed = was; this.emit('offline'); return; }
+      if (this.authed !== was) { if (this.authed) this.refresh(); this.emit('auth'); }
+    });
     addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.sync.flush(); else if (this.authed) this.pull(); });
     addEventListener('online', () => this.authed && this.sync());
   }
@@ -145,7 +152,7 @@ class Store extends Emitter {
       await db.put('kv', 'catalog', cat);
       this.#applyCatalog(cat, true);
       await this.pull();
-    } catch (e) { if (e.status === 401) { this.authed = false; this.emit('auth'); } }
+    } catch (e) { if (e.status === 401) { this.authed = false; localStorage.setItem('zb-authed', '0'); this.emit('auth'); } }
   }
 
   #applyCatalog(cat, emit) {

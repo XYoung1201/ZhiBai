@@ -7,7 +7,7 @@ import { openBook, closeBook } from './opener.js';
 import { applyTheme, watchTime, THEMES, effectiveTheme } from './theme.js';
 
 const libRoot = $('#library'), readRoot = $('#reader');
-let library, reader, current = null, coverEl = null, libY = 0;
+let library, reader, current = null, coverEl = null, libY = 0, needReload = false;
 
 const paperColor = () => THEMES.find(t => t.id === effectiveTheme(store.settings)).paper;
 
@@ -48,6 +48,7 @@ async function close({ fromPop = false } = {}) {
   readRoot.classList.remove('leaving');
   await anim;
   if (!fromPop && location.hash.startsWith('#/b/')) history.back();
+  if (needReload) setTimeout(() => location.reload(), 300);
 }
 
 function route() {
@@ -82,7 +83,12 @@ async function boot() {
     for (let i = 0; i < 40 && !store.books.get(location.hash.slice(4)); i++) await sleep(100);
     route();
   }
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
-  if (store.offline) toast('离线中：本机书籍仍可阅读');
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // 新版本的离线外壳接管后：在书架上就直接刷新；正在读书则等回到书架再刷新
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) return; if (current) needReload = true; else location.reload(); });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  }
+  store.on('offline', () => toast('离线中：本机书籍和已缓存的书仍可阅读'));
 }
 boot();

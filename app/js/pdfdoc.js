@@ -28,7 +28,7 @@ export class PdfDoc {
       cMapUrl: abs('vendor/pdfjs/cmaps/'), cMapPacked: true,
       standardFontDataUrl: abs('vendor/pdfjs/standard_fonts/'),
       wasmUrl: abs('vendor/pdfjs/wasm/'), iccUrl: abs('vendor/pdfjs/iccs/'),
-      rangeChunkSize: 384 * 1024, disableAutoFetch: true, disableStream: true,
+      rangeChunkSize: source.blocks?.bs || 384 * 1024, disableAutoFetch: true, disableStream: true, // 与缓存块对齐：一次请求正好一块
       isEvalSupported: false, enableXfa: false,
     });
     if (onProgress) task.onProgress = ({ loaded, total }) => total && onProgress(loaded / total);

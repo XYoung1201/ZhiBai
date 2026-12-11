@@ -56,6 +56,8 @@ cp .deploy/server/server.js .deploy/server/build-catalog.mjs .
 if [ -f .deploy/server/meta.json ]; then cp .deploy/server/meta.json .; fi
 rm -rf .deploy
 echo "$rev" > app/REVISION
+# 给离线外壳打上本次版本号：浏览器据此装新外壳，否则会一直用缓存里的旧文件
+sed -i "s/^const BUILD = .*/const BUILD = '$rev-\$(date +%s)';/" app/sw.js
 if ! restart; then
   if [ -d "\$snap" ]; then echo "自检失败，退回上一版" >&2; restore "\$snap"; restart || true; fi
   exit 1

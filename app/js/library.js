@@ -587,7 +587,7 @@ export class Library {
     this.#menu(anchor, [
       ...sorts.map(([k, l]) => ['sort', (s.sort === k ? '✓ ' : '　 ') + '按' + l, () => { store.set({ sort: k }); this.#apply(true); }]),
       ['list', s.view === 'list' ? '切换为书架视图' : '切换为列表视图', () => { store.set({ view: s.view === 'list' ? 'grid' : 'list' }); this.#applyView(); }],
-      store.authed ? ['logout', '断开云端书库', async () => { await api.logout(); store.authed = false; await store.refresh().catch(() => {}); location.reload(); }] : ['key', '打开云端书库…', () => this.#login()],
+      store.authed ? ['logout', '断开云端书库', async () => { await api.logout(); store.authed = false; localStorage.setItem('zb-authed', '0'); await store.refresh().catch(() => {}); location.reload(); }] : ['key', '打开云端书库…', () => this.#login()],
     ]);
   }
   #applyView() { this.root.classList.toggle('list-view', store.settings.view === 'list'); this.#apply(false); }
@@ -601,7 +601,7 @@ export class Library {
     const msg = h('p', { class: 'key-msg' });
     const go = async () => {
       if (!input.value.trim()) return;
-      try { await api.login(input.value.trim()); store.authed = true; this.closeSheet(); toast('书库已打开'); await store.refresh(); this.render(); }
+      try { await api.login(input.value.trim()); store.authed = true; localStorage.setItem('zb-authed', '1'); this.closeSheet(); toast('书库已打开'); await store.refresh(); this.render(); }
       catch (e) { msg.textContent = e.message || '没能打开'; input.select(); input.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }], { duration: 260 }); }
     };
     input.addEventListener('keydown', e => e.key === 'Enter' && go());

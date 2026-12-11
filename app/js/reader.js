@@ -49,7 +49,7 @@ export class Reader {
     this.root.classList.add('loading');
     this.ui.title.textContent = book.title;
     this.ui.sub.textContent = book.author || '';
-    this.ui.loadMsg.textContent = '';
+    this.#loadStatus('');
     this.ui.loadCancel.textContent = '取消';
     this.#closeSheets();
     document.documentElement.classList.add('reading');
@@ -79,7 +79,7 @@ export class Reader {
     } catch (e) {
       if (token !== this.token || e.name === 'AbortError') return;
       console.error(e);
-      this.ui.loadMsg.textContent = '这本书没能打开：' + (e.message || e);
+      this.#loadStatus(); this.ui.loadMsg.textContent = '这本书没能打开：' + (e.message || e);
       this.root.classList.add('failed');
       this.ui.loadCancel.textContent = '回到书架';
       onFirstPaint?.();
@@ -89,15 +89,25 @@ export class Reader {
 
   async #load(book, token, reuse, signal) {
     const fmt = book.format;
-    const progress = (f, what = '取书') => { if (token === this.token) this.ui.loadMsg.textContent = f > .02 && f < 1 ? `正在${what} ${Math.round(f * 100)}%` : ''; };
+    const progress = (f, what = '取书') => { if (token === this.token) this.#loadStatus(`正在${what}`, f); };
+    // 取书进度：百分比、已取 / 总量、速度
+    const meter = loadMeter();
+    const bytes = (got, total) => { if (token !== this.token) return; const m = meter(got); this.#loadStatus('正在取书', total ? got / total : null, (total ? `${fmtMB(got)} / ${fmtMB(total)}` : fmtMB(got)) + speedOf(m.speed)); };
     if (fmt === 'pdf') {
       let pdf = reuse;
       if (!pdf && book.local) { const blob = await store.localFile(book.id); if (blob) pdf = await PdfDoc.open({ data: new Uint8Array(await blob.arrayBuffer()) }, { signal }); }
       // 云端 PDF：从本机分块缓存按需读，缺的块才联网；打开后空闲时在后台把整本补齐
       if (!pdf && book.size) {
         const src = await cacheSource(book, api.fileUrl(book.id));
-        if (!src.done) this.ui.loadMsg.textContent = '正在取书…';
-        pdf = await PdfDoc.open({ blocks: src }, { signal });
+        let off;
+        if (!src.done) {
+          src.warm(signal);
+          // PDF 只取打开要用的部分：显示已取多少，以及整本缓存了几成
+          off = src.onProgress(got => token === this.token && this.#loadStatus('正在取书', null, `已取 ${fmtMB(got)} · 全书 ${fmtMB(src.size)}` + speedOf(meter(got).speed)));
+          this.#loadStatus('正在取书', null, `全书 ${fmtMB(src.size)}`);
+        }
+        try { pdf = await PdfDoc.open({ blocks: src }, { signal }); } finally { off?.(); }
+        this.#loadStatus('正在排版');
         prefetch(src);
       }
       if (!pdf) pdf = await PdfDoc.open({ url: api.fileUrl(book.id) }, { onProgress: progress, signal });
@@ -110,12 +120,23 @@ export class Reader {
       return new FlowDoc(fb, this.stage);
     }
     let blob = book.local ? await store.localFile(book.id) : null;
-    if (!blob) blob = await fetchBook(book, api.fileUrl(book.id), { onProgress: progress, signal });
-    if (!blob) blob = await fetchWithProgress(api.fileUrl(book.id), progress, signal);
+    if (!blob) blob = await fetchBook(book, api.fileUrl(book.id), { onProgress: bytes, signal });
+    if (!blob) blob = await fetchWithProgress(api.fileUrl(book.id), (f, got, total) => bytes(got, total), signal);
     if (signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' });
+    this.#loadStatus('正在排版');
+    await sleep(0); // 让文字先画出来，再开始解析
     const fb = await openFlowBook(blob, { name: book.name || book.path || ('book.' + fmt), format: fmt, title: book.title, author: book.author });
     if (!book.cover && !book.localCover) fb.getCover?.().then(c => c && store.saveCover(book.id, c).then(() => store.emit('books')));
     return new FlowDoc(fb, this.stage);
+  }
+
+  // 加载页文字：label；frac 为 0–1 时画进度条并显示百分比；sub 是下面一行小字（已取多少、速度）
+  #loadStatus(label = '', frac = null, sub = '') {
+    const pctOn = frac != null && frac >= 0 && frac < 1;
+    this.ui.loadMsg.textContent = label + (pctOn ? ` ${Math.floor(frac * 100)}%` : label ? '…' : '');
+    this.ui.loadBar.hidden = !pctOn;
+    if (pctOn) this.ui.loadBar.firstChild.style.width = (frac * 100).toFixed(1) + '%';
+    this.ui.loadSub.textContent = sub;
   }
 
   async #mountView(anchor) {
@@ -1120,8 +1141,21 @@ async function fetchWithProgress(url, onProgress, signal) {
   const total = +res.headers.get('content-length') || 0;
   if (!res.body || !total) return res.blob();
   const reader = res.body.getReader(); const chunks = []; let got = 0;
-  for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; onProgress?.(got / total); }
+  for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; onProgress?.(got / total, got, total); }
   return new Blob(chunks);
+}
+
+const fmtMB = n => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + ' GB' : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB' : Math.max(0, Math.round(n / 1024)) + ' KB';
+const speedOf = v => v ? ` · ${v}` : '';
+// 下载速度（最近几秒的平均）
+function loadMeter() {
+  const pts = [];
+  return got => {
+    const now = performance.now();
+    pts.push([now, got]); while (pts.length > 2 && now - pts[0][0] > 4000) pts.shift();
+    const [t0, g0] = pts[0], bps = now - t0 > 600 ? (got - g0) / ((now - t0) / 1000) : 0;
+    return { speed: bps > 0 ? fmtMB(bps) + '/s' : '' };
+  };
 }
 
 // 底部抽屉：向下拖动关闭
@@ -1196,7 +1230,7 @@ const TEMPLATE = `
   <button class="ib sm" data-z="in" aria-label="放大">${icon('plus')}</button>
 </div>
 <button class="pill r-return" data-ref="ret"></button>
-<div class="r-loading"><div class="ink-drop"><i></i><i></i><i></i></div><span data-ref="loadMsg"></span><button class="btn ghost sm r-cancel" data-ref="loadCancel">取消</button></div>
+<div class="r-loading"><div class="ink-drop"><i></i><i></i><i></i></div><span data-ref="loadMsg"></span><div class="r-loadbar" data-ref="loadBar" hidden><i></i></div><small class="r-loadsub" data-ref="loadSub"></small><button class="btn ghost sm r-cancel" data-ref="loadCancel">取消</button></div>
 <div class="r-end" role="dialog" aria-label="读完了">
   <div class="end-card">
     <div class="end-mark"></div>
