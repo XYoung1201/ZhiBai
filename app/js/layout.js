@@ -32,3 +32,11 @@ export function autoFontSize({ width, height, touch, ua = '' }) {
   if (height < 560) fs -= 1;
   return Math.max(14, Math.min(30, fs));
 }
+
+// 栏数：single / double / triple / auto；屏幕放不下时退一级（三栏每栏至少约 300px，双栏至少 600px 宽）
+export function colsOf(pref, stageW, stageH) {
+  if (pref === 'triple') return stageW >= 900 ? 3 : stageW >= 600 ? 2 : 1;
+  if (pref === 'double') return stageW >= 600 ? 2 : 1;
+  if (pref === 'auto') return stageW >= 880 && stageW > stageH * 1.12 ? 2 : 1;
+  return 1;
+}

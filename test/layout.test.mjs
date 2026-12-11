@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceOf, autoMode, autoFontSize } from '../app/js/layout.js';
+import { deviceOf, autoMode, autoFontSize, colsOf } from '../app/js/layout.js';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1';
 const WECHAT = IPHONE + ' MicroMessenger/8.0.50';
@@ -39,4 +39,15 @@ test('autoFontSize 随设备与窗口变化，且在 14–30 之间', () => {
   assert.equal(autoFontSize({ width: 2560, height: 1440, touch: false, ua: DESK }), 22);
   assert.equal(autoFontSize({ width: 1920, height: 500, touch: false, ua: DESK }), 20);
   for (const w of [200, 600, 1000, 4000]) { const f = autoFontSize({ width: w, height: 800, touch: w < 700 }); assert.ok(f >= 14 && f <= 30); }
+});
+
+test('colsOf：单栏 / 双栏 / 三栏，屏幕放不下时逐级退回', () => {
+  assert.equal(colsOf('single', 1920, 1080), 1);
+  assert.equal(colsOf('double', 1440, 900), 2);
+  assert.equal(colsOf('double', 390, 844), 1);
+  assert.equal(colsOf('triple', 1440, 900), 3);
+  assert.equal(colsOf('triple', 820, 1180), 2);
+  assert.equal(colsOf('triple', 390, 844), 1);
+  assert.equal(colsOf('auto', 1440, 900), 2);
+  assert.equal(colsOf('auto', 820, 1180), 1);
 });

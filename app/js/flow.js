@@ -1,5 +1,6 @@
 // 流式排版：章节模板 + CSS 多栏分页；同时提供滚动阅读视图
 import { h, clamp, esc } from './util.js';
+import { colsOf } from './layout.js';
 
 const MAX_TPL = 5;
 
@@ -20,16 +21,17 @@ export class FlowDoc {
 
   // ---------- 版式 ----------
   setLayout(stageW, stageH, s, insets = { top: 0, bottom: 0 }) {
-    const spread = s.spread === 'double' ? stageW >= 600 : s.spread === 'auto' && stageW >= 880 && stageW > stageH * 1.12;
+    const cols = colsOf(s.spread, stageW, stageH);
+    const spread = cols > 1;
     const fs = s.fontSize;
-    const padX = Math.round((spread ? [28, 40, 56] : stageW < 600 ? [18, 26, 36] : [36, 56, 80])[s.margin ?? 1]);
+    const padX = Math.round((cols === 3 ? [20, 30, 42] : spread ? [28, 40, 56] : stageW < 600 ? [18, 26, 36] : [36, 56, 80])[s.margin ?? 1]);
     const head = Math.round(Math.max(34, fs * 2) + insets.top), foot = Math.round(Math.max(30, fs * 1.8) + insets.bottom);
     let rects;
     if (spread) {
       const outerX = Math.round(clamp(stageW * .035, 16, 56)), outerY = Math.round(clamp(stageH * .04, 12, 40));
-      const bw = Math.min(stageW - outerX * 2, Math.round(fs * 84)), bh = stageH - outerY * 2;
-      const pw = Math.floor(bw / 2), x0 = Math.round((stageW - pw * 2) / 2);
-      rects = [{ x: x0, y: outerY, w: pw, h: bh }, { x: x0 + pw, y: outerY, w: pw, h: bh }];
+      const bw = Math.min(stageW - outerX * 2, Math.round(fs * (cols === 3 ? 120 : 84))), bh = stageH - outerY * 2;
+      const pw = Math.floor(bw / cols), x0 = Math.round((stageW - pw * cols) / 2);
+      rects = Array.from({ length: cols }, (_, i) => ({ x: x0 + pw * i, y: outerY, w: pw, h: bh }));
     } else {
       const maxW = Math.round(fs * 36 + padX * 2);
       const w = Math.min(stageW, maxW), x = Math.round((stageW - w) / 2);
@@ -37,17 +39,18 @@ export class FlowDoc {
     }
     const r = rects[0];
     const L = {
-      spread, rects, padX, head, foot,
+      spread, cols, rects, padX, head, foot,
       pageW: Math.max(120, r.w - padX * 2),
-      pageH: Math.max(120, r.h - head - foot - (spread ? 0 : 0)),
+      pageH: Math.max(120, r.h - head - foot),
       gap: 48,
     };
-    const key = JSON.stringify([L.pageW, L.pageH, spread, s.font, fs, s.lineHeight, s.paraSpace, s.indent, s.justify]);
+    const key = JSON.stringify([L.pageW, L.pageH, cols, s.font, fs, s.lineHeight, s.paraSpace, s.indent, s.justify]);
     if (key !== this.layoutKey) { this.layoutKey = key; this.clearTemplates(); }
     this.L = L;
     return L;
   }
   get spread() { return this.L.spread; }
+  get cols() { return this.L.cols; }
   rects() { return this.L.rects; }
   clearTemplates() { for (const t of this.tpls.values()) t.el.remove(); this.tpls.clear(); }
 
@@ -102,13 +105,13 @@ export class FlowDoc {
     t.nodes = nodes; t.starts = starts; t.len = off;
   }
   #measure(t) {
-    const { pageW, gap, spread } = this.L;
+    const { pageW, gap, cols } = this.L;
     const sw = t.el.scrollWidth;
     t.pages = Math.max(1, Math.round((sw + gap) / (pageW + gap)));
     // 末页若只剩空白（例如尾随的空段落），收掉
     if (t.pages > 1 && t.len) { const lastOff = this.offsetOfPage(t, t.pages - 1); if (lastOff >= t.len) t.pages--; }
     t.empty = !t.len && !t.el.querySelector('img,svg,hr,table');
-    t.spreads = spread ? Math.ceil(t.pages / 2) : t.pages;
+    t.spreads = Math.ceil(t.pages / cols);
   }
   async refresh(s) { // 笔记/搜索高亮变化后重绘该章模板
     const t = this.tpls.get(s); if (!t) return;
@@ -152,7 +155,7 @@ export class FlowDoc {
     s = clamp(s, 0, this.n - 1);
     const t = await this.tpl(s);
     let p = o > 0 ? this.pageOfOffset(t, o) : 0;
-    if (this.L.spread) p -= p % 2;
+    p -= p % this.L.cols;
     return { s, p };
   }
   async anchorOf(pos) { const t = await this.tpl(pos.s); return { s: pos.s, o: this.offsetOfPage(t, pos.p) }; }
@@ -203,7 +206,7 @@ export class FlowDoc {
   // ---------- 翻页数据源 ----------
   key(pos) { return pos.s + ':' + pos.p; }
   async step(pos, dir) {
-    const inc = this.L.spread ? 2 : 1;
+    const inc = this.L.cols;
     const t = await this.tpl(pos.s);
     if (dir > 0) {
       if (pos.p + inc < t.pages) return { s: pos.s, p: pos.p + inc };
@@ -211,7 +214,7 @@ export class FlowDoc {
       return null;
     }
     if (pos.p - inc >= 0) return { s: pos.s, p: pos.p - inc };
-    for (let s = pos.s - 1; s >= 0; s--) { const u = await this.tpl(s); if (!u.empty) { const last = u.pages - 1; return { s, p: this.L.spread ? last - last % 2 : last }; } }
+    for (let s = pos.s - 1; s >= 0; s--) { const u = await this.tpl(s); if (!u.empty) { const last = u.pages - 1; return { s, p: last - last % this.L.cols }; } }
     return null;
   }
   async fill(faces, pos) {
@@ -224,7 +227,7 @@ export class FlowDoc {
       face.classList.add('flow-face');
       face.dataset.s = pos.s; face.dataset.p = p;
       face.style.setProperty('--pad-x', padX + 'px');
-      const headText = spread ? (i === 0 ? this.book.title : title) : title;
+      const headText = spread && i === 0 ? this.book.title : title;
       const fhead = h('div', { class: 'fhead', style: { height: head + 'px' } }, h('span', null, headText));
       const ffoot = h('div', { class: 'ffoot', style: { height: foot + 'px' } });
       const body = h('div', { class: 'fbody', style: { top: head + 'px', left: padX + 'px', width: pageW + 'px', height: pageH + 'px' } });

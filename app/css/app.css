@@ -475,7 +475,9 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .flow-content sup a { border: 0; padding: 0 .1em; }
 .flow-content :is(pre, code) { font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace; font-size: .84em; }
 .flow-content pre { white-space: pre-wrap; text-align: start; background: color-mix(in srgb, var(--page-ink) 5%, transparent); padding: .8em 1em; border-radius: 6px; break-inside: avoid; }
-.flow-content table { border-collapse: collapse; font-size: .86em; margin: 1em 0; max-width: 100%; break-inside: avoid; }
+/* 宽表格在自身内部横向滚动，不把整页撑宽（否则手指一拖整页左右晃） */
+.flow-content table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .86em; margin: 1em 0; break-inside: avoid; touch-action: pan-x pan-y; }
+.flow-content iframe, .flow-content video, .flow-content canvas { max-width: 100%; }
 .flow-content :is(td, th) { border: 1px solid color-mix(in srgb, var(--page-ink) 16%, transparent); padding: .3em .6em; text-indent: 0; }
 .flow-content hr { border: 0; margin: 1.6em 0; text-align: center; height: auto; }
 .flow-content hr::after { content: '◇'; font-size: .8em; opacity: .4; letter-spacing: 1em; }
@@ -496,6 +498,7 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 
 /* 滚动阅读 */
 .scroller { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.flow-scroller { overflow-x: hidden; overscroll-behavior-x: none; } /* 上下滑动只许纵向走，不随手指左右晃 */
 .flow-scroller .scroll-inner { max-width: calc(var(--r-fs) * 36 + 48px); margin: 0 auto; padding: calc(48px + var(--sat)) 24px calc(30vh + var(--sab)); }
 .scroll-section { padding-bottom: 3em; }
 .scroll-section + .scroll-section { border-top: 1px solid var(--line); padding-top: 2em; }

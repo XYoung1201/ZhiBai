@@ -9,7 +9,7 @@ import { pdfToBook } from './reflow.js';
 import { selectionQuads, mergeImported, exportPdf, tidy } from './annot.js';
 import { applyTheme, effectiveTheme, THEMES } from './theme.js';
 import { fragmentToMarkdown, texOf, copyText, makeZip, saveBlob } from './mdcopy.js';
-import { autoMode, autoFontSize } from './layout.js';
+import { autoMode, autoFontSize, colsOf } from './layout.js';
 import { source as cacheSource, fetchBook, prefetch, cachedBlob } from './cache.js';
 
 const TURNS = [['curl', '仿真'], ['cover', '覆盖'], ['slide', '平移'], ['fade', '淡入']];
@@ -172,6 +172,7 @@ export class Reader {
       }
     }
     this.root.classList.toggle('spread', !!this.doc?.L?.spread && !scroll);
+    this.root.dataset.cols = scroll ? 1 : this.doc?.L?.cols || 1;
   }
 
   #onZoom(z) {
@@ -524,7 +525,7 @@ export class Reader {
     if (this.view instanceof Pager && this.pos) {
       const t = this.doc.tpls.get(this.pos.s);
       if (!t?.pages) return null;
-      const inc = this.doc.L.spread ? 2 : 1;
+      const inc = this.doc.L.cols || 1;
       const lo = this.doc.offsetOfPage(t, this.pos.p), hi = this.pos.p + inc >= t.pages ? Infinity : this.doc.offsetOfPage(t, this.pos.p + inc);
       return this.#marks().find(m => m.pos.s === a.s && m.pos.o >= lo && m.pos.o < hi);
     }
@@ -704,7 +705,7 @@ export class Reader {
       s.mode === 'auto' ? h('p', { class: 'row-note' }, `现在是${a.mode === 'scroll' ? '上下滑动' : '左右翻页'}（${a.why}）。设备、浏览器或窗口大小变化时自动切换，字号设为自动时也一起调整。`) : null));
     if (!scrollOn) body.push(
       row('翻页', seg('turn', TURNS.filter(([v]) => v !== 'scroll').map(([v, l]) => [v, l]))),
-      row('版式', seg('spread', [['auto', '自动', null], ['single', '单页', 'page'], ['double', '双页', 'pages']])),
+      row('分栏', seg('spread', [['auto', '自动', null], ['single', '单栏', 'page'], ['double', '双栏', 'pages'], ['triple', '三栏', 'cols3']]), this.#colsNote(s)),
     );
     if (pdf) body.push(
       row('字迹', seg('pdfInk', [[0, '原样'], [1, '加深'], [2, '浓墨']])),
@@ -714,6 +715,16 @@ export class Reader {
       row('', h('div', { class: 'toggles' }, toggle('keepAwake', '阅读时屏幕常亮'), toggle('calm', '减弱动效'))),
     );
     this.ui.typeBody.replaceChildren(...body);
+  }
+  // 分栏的说明：自动时说明现在几栏；选的栏数放不下时说明退到了几栏
+  #colsNote(s) {
+    const want = { single: 1, double: 2, triple: 3 }[s.spread];
+    const cur = want ? Math.min(colsOf(s.spread, this.stage.clientWidth, this.stage.clientHeight), this.doc?.kind === 'pdf' ? this.doc.n : 3) : this.doc?.L?.cols || 1;
+    const name = ['', '单栏', '双栏', '三栏'][cur];
+    if (s.spread === 'auto') return h('p', { class: 'row-note' }, `现在是${name}：窗口够宽且横放时排双栏，否则单栏。`);
+    if (want > cur) return h('p', { class: 'row-note' }, `屏幕太窄，${['', '', '双栏', '三栏'][want]}放不下，先按${name}排；换到更宽的屏幕或窗口时自动排成${['', '', '双栏', '三栏'][want]}。`);
+    if (want === 3 && s.turn === 'curl') return h('p', { class: 'row-note' }, '三栏时「仿真」翻页改用「覆盖」效果。');
+    return null;
   }
   async #setReflow(on) {
     const book = this.book, doc = this.doc;
@@ -951,9 +962,10 @@ export class Reader {
   #relayout = debounce(async () => {
     if (!this.doc || !this.view) return;
     if (this.view.t) { this.#relayout(); return; } // 正在翻页时稍后再排
-    const a = this.anchor;
+    const a = this.anchor, cols = this.doc.L?.cols;
     if (this.view instanceof Pager) await this.#mountView(a);
     else { this.#layoutDoc(); await this.view.relayout(); }
+    if (this.sheet === 'type' && this.doc?.L?.cols !== cols) this.#renderTypePanel(); // 分栏说明按排好后的实际栏数更新
   }, 140);
 
   // ================= 会话：计时 / 常亮 / 快捷键 =================
@@ -1077,7 +1089,7 @@ export class Reader {
     if (!this.anchor || !this.doc) return;
     if (this.doc.kind === 'pdf') {
       const p = this.anchor.page, toc = this.toc || [];
-      const target = dir > 0 ? toc.find(e => e.page > p) : [...toc].reverse().find(e => e.page < p - (this.view instanceof Pager && this.doc.L.spread ? 1 : 0));
+      const target = dir > 0 ? toc.find(e => e.page > p) : [...toc].reverse().find(e => e.page < p - (this.view instanceof Pager && this.doc.L.cols === 2 ? 1 : 0));
       if (target) this.go({ page: target.page }); else this.go({ page: dir > 0 ? this.doc.n - 1 : 0 });
       return;
     }

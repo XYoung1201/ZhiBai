@@ -1,6 +1,7 @@
 // PDF：pdf.js 分段加载（Range），按需渲染，智能裁白边，文字层可选中，书内搜索；翻页与滚动两种视图
 import { h, clamp } from './util.js';
 import { pageAnnots, importPage, drawNotes } from './annot.js';
+import { colsOf } from './layout.js';
 
 let pdfjsP;
 const abs = p => new URL(p, location.href).href;
@@ -157,36 +158,39 @@ export class PdfDoc {
   setLayout(stageW, stageH, s, insets = { top: 0, bottom: 0 }) {
     const a = this.aspectOf(Math.min(2, this.n - 1));
     const phone = stageW < 600;
-    const spread = this.n > 1 && (s.spread === 'double' ? stageW >= 600 : s.spread === 'auto' && stageW >= 880 && stageW / stageH > a * 1.55);
+    let cols = s.spread === 'auto' ? (stageW >= 880 && stageW / stageH > a * 1.55 ? 2 : 1) : colsOf(s.spread, stageW, stageH);
+    cols = Math.max(1, Math.min(cols, this.n));
+    const spread = cols > 1;
     const padX = phone ? 0 : Math.round(clamp(stageW * .025, 12, 36)), padY = phone ? 0 : Math.round(clamp(stageH * .03, 10, 28));
     const top = padY + (phone ? insets.top : 0), bottom = padY + (phone ? insets.bottom : 0);
     const aw = stageW - padX * 2, ah = stageH - top - bottom;
     let rects;
     if (spread) {
-      const w = Math.floor(Math.min(aw / 2, ah * a)), hh = Math.floor(w / a);
-      const x0 = Math.round((stageW - w * 2) / 2), y = Math.round(top + (ah - hh) / 2);
-      rects = [{ x: x0, y, w, h: hh }, { x: x0 + w, y, w, h: hh }];
+      const w = Math.floor(Math.min(aw / cols, ah * a)), hh = Math.floor(w / a);
+      const x0 = Math.round((stageW - w * cols) / 2), y = Math.round(top + (ah - hh) / 2);
+      rects = Array.from({ length: cols }, (_, i) => ({ x: x0 + w * i, y, w, h: hh }));
     } else {
       const w = Math.floor(Math.min(aw, ah * a)), hh = Math.floor(Math.min(ah, w / a));
       rects = [{ x: Math.round((stageW - w) / 2), y: Math.round(top + (ah - hh) / 2), w, h: hh }];
     }
     const key = JSON.stringify([rects, !!this.crop]);
     if (key !== this.layoutKey) { this.layoutKey = key; this.#dropCache(); }
-    this.L = { spread, rects };
+    this.L = { spread, cols, rects };
     return this.L;
   }
   get spread() { return this.L.spread; }
+  get cols() { return this.L.cols; }
   rects() { return this.L.rects; }
   zoomable = true;
 
-  // 双页：第 0 跨页 = [空, 第1页]，此后 [2k-1, 2k]
-  pagesOf(pos) { return this.L.spread ? [2 * pos - 1, 2 * pos] : [pos]; }
-  posOf(page) { return this.L.spread ? Math.ceil(page / 2) : page; }
-  pageOf(pos) { return this.L.spread ? Math.max(0, 2 * pos - 1) : pos; }
+  // 双页：第 0 跨页 = [空, 第1页]，此后 [2k-1, 2k]（像翻开的书）；三栏：[3k, 3k+1, 3k+2]
+  pagesOf(pos) { const c = this.L.cols; return c === 2 ? [2 * pos - 1, 2 * pos] : c === 3 ? [3 * pos, 3 * pos + 1, 3 * pos + 2] : [pos]; }
+  posOf(page) { const c = this.L.cols; return c === 2 ? Math.ceil(page / 2) : c === 3 ? Math.floor(page / 3) : page; }
+  pageOf(pos) { const c = this.L.cols; return c === 2 ? Math.max(0, 2 * pos - 1) : c === 3 ? 3 * pos : pos; }
   key(pos) { return String(pos); }
   async step(pos, dir) {
     const np = pos + dir;
-    const max = this.L.spread ? Math.ceil((this.n - 1) / 2) : this.n - 1;
+    const c = this.L.cols, max = c === 2 ? Math.ceil((this.n - 1) / 2) : c === 3 ? Math.ceil(this.n / 3) - 1 : this.n - 1;
     return np < 0 || np > max ? null : np;
   }
   async fill(faces, pos) {

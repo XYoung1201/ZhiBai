@@ -211,6 +211,7 @@ const P = {
   text: '<path d="M5 6h14M5 10h14M5 14h14M5 18h9"/>',
   page: '<rect x="5" y="3.5" width="14" height="17" rx="1.5"/>',
   pages: '<rect x="2.5" y="4" width="9" height="16" rx="1.2"/><rect x="12.5" y="4" width="9" height="16" rx="1.2"/>',
+  cols3: '<rect x="1.5" y="4" width="6" height="16" rx="1"/><rect x="9" y="4" width="6" height="16" rx="1"/><rect x="16.5" y="4" width="6" height="16" rx="1"/>',
   scroll: '<rect x="6" y="2.5" width="12" height="8" rx="1.2"/><rect x="6" y="13.5" width="12" height="8" rx="1.2"/>',
 };
 export const icon = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`;

@@ -1,7 +1,7 @@
 // 翻页引擎：仿真（卷页）、覆盖、平移、淡入、无；跟手拖拽、点按分区、滚轮、双指缩放（定版书）
 // 数据源接口 src：
-//   spread: boolean            是否双页
-//   rects(): [rect] | [rectL, rectR]   各页在舞台中的位置
+//   spread: boolean            是否多栏（双栏 / 三栏）
+//   rects(): [rect] | [rectL, rectR] | [rectL, rectM, rectR]   各页在舞台中的位置
 //   fill(faces, pos): Promise  把 pos 对应的页面画进 faces
 //   step(pos, dir): Promise<pos|null>
 //   key(pos): string
@@ -21,13 +21,18 @@ export class Pager {
     this.#bind();
   }
 
-  get effect() { return reducedMotion() ? EFFECTS.fade : EFFECTS[this.effectName] || EFFECTS.slide; }
+  get effect() {
+    if (reducedMotion()) return EFFECTS.fade;
+    // 仿真卷页只模拟一张纸翻过书脊（单页或双页）；三栏没有书脊可言，改用覆盖
+    if (this.effectName === 'curl' && this.src.rects().length > 2) return EFFECTS.cover;
+    return EFFECTS[this.effectName] || EFFECTS.slide;
+  }
   setEffect(name) { this.effectName = name; }
 
   #layer() {
     const rects = this.src.rects();
     const el = h('div', { class: 'layer' });
-    const sides = rects.length === 2 ? ['left', 'right'] : ['single'];
+    const sides = rects.length === 3 ? ['left', 'mid', 'right'] : rects.length === 2 ? ['left', 'right'] : ['single'];
     const faces = rects.map((r, i) => {
       const f = h('div', { class: 'face ' + sides[i], dataset: { side: sides[i] } });
       placeFace(f, r);
@@ -43,7 +48,7 @@ export class Pager {
   async open(pos) {
     this.#reset();
     const rects = this.src.rects();
-    this.root.classList.toggle('spread', rects.length === 2);
+    this.root.classList.toggle('spread', rects.length > 1);
     const L = this.#layer();
     L.pos = pos;
     await this.src.fill(L.faces, pos);
@@ -112,7 +117,7 @@ export class Pager {
   #begin(dir, nb, grab) {
     const top = dir > 0 ? this.cur : nb, bottom = dir > 0 ? nb : this.cur;
     const rects = this.src.rects();
-    const t = { dir, nb, top, bottom, spread: rects.length === 2, rects, SW: this.stage.clientWidth, SH: this.stage.clientHeight, grab, p: dir > 0 ? 0 : 1 };
+    const t = { dir, nb, top, bottom, spread: rects.length > 1, rects, SW: this.stage.clientWidth, SH: this.stage.clientHeight, grab, p: dir > 0 ? 0 : 1 };
     bottom.el.classList.remove('hidden'); top.el.classList.remove('hidden');
     bottom.el.style.zIndex = 1; top.el.style.zIndex = 2;
     this.root.classList.add('turning');
@@ -186,8 +191,8 @@ export class Pager {
     let lastTap = 0, tapTimer = 0;
     st.addEventListener('pointerdown', e => {
       if (e.button > 0) return;
-      const formula = e.target.closest?.('.math-block');
-      if (formula && formula.scrollWidth > formula.clientWidth) return;
+      const wide = e.target.closest?.('.math-block, table');
+      if (wide && wide.scrollWidth > wide.clientWidth) return; // 宽公式、宽表格：让它自己横向滚动
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pts.size === 2 && this.src.zoomable) { g = { pinch: true, ...this.#pinchStart(pts) }; return; }
       if (pts.size > 1) return;
@@ -338,7 +343,6 @@ export class Pager {
 function placeFace(f, r) { Object.assign(f.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' }); }
 
 // ---------- 效果 ----------
-const shadowFace = t => (t.spread ? t.top.faces[1] : t.top.faces[0]);
 const EFFECTS = {
   none: {
     duration: 1,
