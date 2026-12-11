@@ -293,7 +293,8 @@ async function api(req, res, route, url) {
       rebuildCatalog(); // 让书目里的 cover 标记跟上，其他设备也能看到
       return json(res, 200, { ok: true });
     }
-    return serveFile(req, res, file, { cache: 'private, max-age=86400' });
+    // 带 ?v=（封面文件的版本）的地址换封面就会变，可以长期缓存；不带的只缓存一天
+    return serveFile(req, res, file, { cache: url.searchParams.get('v') ? 'private, max-age=31536000, immutable' : 'private, max-age=86400' });
   }
 
   if (name === 'state') {

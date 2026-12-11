@@ -7,7 +7,7 @@ import { openBook, closeBook } from './opener.js';
 import { applyTheme, watchTime, THEMES, effectiveTheme } from './theme.js';
 
 const libRoot = $('#library'), readRoot = $('#reader');
-let library, reader, current = null, coverEl = null, libY = 0, needReload = false;
+let library, reader, current = null, coverEl = null, libY = 0, reloading = false;
 
 const paperColor = () => THEMES.find(t => t.id === effectiveTheme(store.settings)).paper;
 
@@ -48,7 +48,6 @@ async function close({ fromPop = false } = {}) {
   readRoot.classList.remove('leaving');
   await anim;
   if (!fromPop && location.hash.startsWith('#/b/')) history.back();
-  if (needReload) setTimeout(() => location.reload(), 300);
 }
 
 function route() {
@@ -84,10 +83,14 @@ async function boot() {
     route();
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    // 新版本的离线外壳接管后：在书架上就直接刷新；正在读书则等回到书架再刷新
-    const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) return; if (current) needReload = true; else location.reload(); });
-    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+    // 新版外壳在后台装好后先等着，不打断正在用的页面；下次打开网页时让它接管并立即刷新（都走本机缓存）
+    const fresh = performance.now() < 4000;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (reloading) location.reload(); });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      if (reg.waiting && navigator.serviceWorker.controller && fresh && !current) { reloading = true; reg.waiting.postMessage('activate'); }
+    }).catch(() => {});
+    // 空闲时把 PDF 渲染库取进缓存，第一次打开 PDF 不用再等它
+    setTimeout(() => (window.requestIdleCallback || setTimeout)(() => { for (const u of ['vendor/pdfjs/pdf.min.mjs', 'vendor/pdfjs/pdf.worker.min.mjs']) fetch(u).catch(() => {}); }), 20000);
   }
   store.on('offline', () => toast('离线中：本机书籍和已缓存的书仍可阅读'));
 }

@@ -148,10 +148,11 @@ class Store extends Emitter {
 
   async refresh() {
     try {
+      const pulling = this.pull(); // 书目和阅读状态同时取，不排队
       const cat = await api.catalog();
       await db.put('kv', 'catalog', cat);
       this.#applyCatalog(cat, true);
-      await this.pull();
+      await pulling;
     } catch (e) { if (e.status === 401) { this.authed = false; localStorage.setItem('zb-authed', '0'); this.emit('auth'); } }
   }
 

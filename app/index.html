@@ -23,7 +23,7 @@
     document.documentElement.dataset.theme = t;
   } catch {}
 </script>
-<link rel="stylesheet" href="vendor/temml/Temml-Local.css">
+<link rel="stylesheet" href="vendor/temml/Temml-Local.css" media="print" onload="this.media='all'"><!-- 公式样式只在阅读页用，不挡首屏 -->
 <link rel="stylesheet" href="css/app.css">
 <link rel="stylesheet" href="fonts/wenkai/wenkai.css" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="fonts/serif/serif.css" media="print" onload="this.media='all'">
