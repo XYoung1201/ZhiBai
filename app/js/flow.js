@@ -59,7 +59,7 @@ export class FlowDoc {
     if (!this.html.has(s)) this.html.set(s, Promise.resolve(this.book.sections[s].load()).then(html => {
       if (!this.sizes[s]) this.sizes[s] = textLen(html || '');
       return html || '';
-    }).catch(e => { console.warn(e); return `<p class="load-error">这一章没能读出来。</p>`; }));
+    }).catch(e => { console.warn(e); this.html.delete(s); return `<p class="load-error">这一章没能读出来${navigator.onLine === false ? '（没有网络）' : ''}，稍后翻回来会再试。</p>`; }));
     return this.html.get(s);
   }
 
@@ -159,9 +159,14 @@ export class FlowDoc {
     return { s, p };
   }
   async anchorOf(pos) { const t = await this.tpl(pos.s); return { s: pos.s, o: this.offsetOfPage(t, pos.p) }; }
-  #weights() { // 尚未载入的章节按已知章节的平均长度估算，避免进度条在载入过程中来回跳
-    const known = this.sizes.filter(Boolean); const avg = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 1;
-    return this.sizes.map(x => x || avg);
+  #weights() { // 尚未载入的章节估算长度，避免进度条在载入过程中来回跳：
+    // 知道原文字节数（EPUB、MOBI）时按已载入章节的「字数 / 字节」比例折算，否则按已知章节的平均长度
+    const secs = this.book.sections;
+    let kt = 0, kb = 0, kn = 0;
+    this.sizes.forEach((x, i) => { if (x) { kt += x; kn++; if (secs[i].bytes) kb += secs[i].bytes; } });
+    const avg = kn ? kt / kn : 1;
+    const ratio = kb ? kt / kb : secs.some(x => x.bytes) ? .3 : 0;
+    return this.sizes.map((x, i) => x || (ratio && secs[i].bytes ? Math.max(1, secs[i].bytes * ratio) : avg));
   }
   progressOf({ s, o }) {
     const w = this.#weights(), total = w.reduce((a, b) => a + b, 0) || 1;
@@ -180,6 +185,9 @@ export class FlowDoc {
     return { s: 0, o: 0 };
   }
   async ensureSizes() { // 让进度条更准：后台载入全部章节长度
+    // 按需取块的书：等整本进了本机缓存再逐章量，不为量字数去抢网络
+    if (this.book.whenLocal) await this.book.whenLocal();
+    if (this.destroyed) return;
     for (let s = 0; s < this.n; s++) if (!this.sizes[s]) { await this.load(s); await new Promise(r => setTimeout(r, 0)); }
   }
   async anchorOfToc(e) {
@@ -281,7 +289,7 @@ export class FlowDoc {
       if (s % 8 === 7) await new Promise(r => setTimeout(r, 0));
     }
   }
-  destroy() { this.host.remove(); this.book.destroy?.(); }
+  destroy() { this.destroyed = true; this.host.remove(); this.book.destroy?.(); }
 }
 
 function textLen(html) { const t = document.createElement('template'); t.innerHTML = html; return t.content.textContent.length; }

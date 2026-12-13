@@ -6,6 +6,8 @@
 //   但只要有前台读取（打开、翻页）在等，后台补齐就先让路，不和它抢带宽。
 // 块大小 512 KB：服务器上行慢、经 CDN 每个请求要等 2–3 秒时，小块能让 PDF 首屏少等，
 // 整本下载则靠多块并行把等待叠起来。旧版用 2 MB 块缓存的书照旧可读（块大小记在索引里）。
+// EPUB、MOBI/AZW3、CBZ 也按需读：lazyFile() 把块源包成一个「看起来像 Blob」的对象交给解析器，
+// 解析器读到哪个位置才取哪一块；连续往后读时顺带预读后面几块，后台补齐也从当前读到的地方往后补。
 // 缓存超出预算时，按最近使用时间淘汰别的书。
 import { db } from './db.js';
 
@@ -14,6 +16,8 @@ const LEGACY_BLOCK = 2 * 1024 * 1024;
 const PARALLEL = 6;
 const BG_PARALLEL = 2;
 const TRIES = 5;
+const READAHEAD = 2; // 连续往后读时，预读后面几块
+const MEM = 24;      // 内存里留最近用过的块，免得小块读取反复进 IndexedDB
 const key = (id, i) => `${id}:${String(i).padStart(6, '0')}`;
 const range = id => IDBKeyRange.bound(id + ':', id + ':￿');
 const IDX = 'cacheIdx'; // kv：{ [id]: { size, bs, t, done } }
@@ -70,7 +74,7 @@ async function fetchRange(url, start, end, size, signal, onBytes) {
 // 一本云端书的块源：同一块的并发请求合并为一次；记录已到手的字节数供进度显示
 class Source {
   constructor(id, url, size, bs) {
-    Object.assign(this, { id, url, size, bs, n: Math.ceil(size / bs) || 1, inflight: new Map(), have: null, partial: 0, listeners: new Set() });
+    Object.assign(this, { id, url, size, bs, n: Math.ceil(size / bs) || 1, inflight: new Map(), have: null, partial: 0, listeners: new Set(), mem: new Map(), focus: 0, last: -2, waiters: [] });
   }
   async init() {
     this.have ||= await haveKeys(this.id);
@@ -83,18 +87,25 @@ class Source {
   get bytes() { let s = this.partial; for (const i of this.have) s += this.#len(i); return Math.min(this.size, s); }
   onProgress(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   #emit(delta) { for (const fn of this.listeners) fn(this.bytes, this.size, delta); }
+  // 整本取齐时兑现
+  whenDone() { return this.done ? Promise.resolve() : new Promise(r => this.waiters.push(r)); }
+  #remember(i, b) { this.mem.delete(i); this.mem.set(i, b); if (this.mem.size > MEM) this.mem.delete(this.mem.keys().next().value); return b; }
   block(i, signal) {
+    if (this.mem.has(i)) return Promise.resolve(this.#remember(i, this.mem.get(i)));
     if (this.inflight.has(i)) return this.inflight.get(i);
     const p = (async () => {
-      if (this.have.has(i)) { const b = await getBlock(this.id, i); if (b) return b; this.have.delete(i); }
+      if (this.have.has(i)) { const b = await getBlock(this.id, i); if (b) return this.#remember(i, b); this.have.delete(i); }
       const start = i * this.bs, end = start + this.#len(i) - 1;
       let mine = 0;
       try {
         const b = await fetchRange(this.url, start, end, this.size, signal, d => { mine += d; this.partial += d; this.#emit(d); });
         this.partial -= mine; mine = 0;
-        if (await putBlock(this.id, i, b)) { this.have.add(i); if (this.done) touch(this.id, this.size, this.bs, true); }
+        if (await putBlock(this.id, i, b)) {
+          this.have.add(i);
+          if (this.done) { touch(this.id, this.size, this.bs, true); for (const w of this.waiters.splice(0)) w(); }
+        }
         this.#emit(0);
-        return b;
+        return this.#remember(i, b);
       } finally { if (mine) { this.partial -= mine; this.#emit(-mine); } }
     })().finally(() => this.inflight.delete(i));
     this.inflight.set(i, p);
@@ -103,9 +114,15 @@ class Source {
   // 取 [begin, end) 字节（前台）
   async read(begin, end, signal) {
     const a = Math.floor(begin / this.bs), z = Math.floor((end - 1) / this.bs);
+    // 后台补齐从读到的地方往后补；读进下一块（MOBI 逐条读正文记录、zip 解压跨块）时预读后面几块
+    this.focus = z + 1;
+    const ahead = a === this.last + 1 || (a === this.last && z > a);
+    this.last = z;
     fg++;
     try {
       const parts = await Promise.all(Array.from({ length: z - a + 1 }, (_, k) => this.block(a + k, signal)));
+      // 要用的块先独占带宽，取到后再预读
+      if (ahead) for (let i = z + 1; i <= z + READAHEAD && i < this.n; i++) if (!this.have.has(i)) this.block(i).catch(() => {});
       return new Uint8Array(await new Blob(parts).slice(begin - a * this.bs, end - a * this.bs).arrayBuffer());
     } finally { fg--; }
   }
@@ -115,18 +132,30 @@ class Source {
     for (const i of new Set([this.n - 1, 0, 1])) if (i < this.n) this.block(i, signal).catch(() => {});
   }
   // 把缺的块都取回。background：后台补齐，遇到前台读取就暂停
+  // 后台补齐时从 focus（最近读到的位置）往后挑，补到书末再回头补前面
   async fill(signal, { parallel = PARALLEL, background = false } = {}) {
-    const missing = []; for (let i = 0; i < this.n; i++) if (!this.have.has(i)) missing.push(i);
-    let next = 0;
+    const taken = new Set();
+    const pick = () => {
+      const from = background ? Math.min(this.focus, this.n - 1) : 0;
+      for (let k = 0; k < this.n; k++) {
+        const i = (from + k) % this.n;
+        if (!this.have.has(i) && !taken.has(i) && (!background || !this.inflight.has(i))) { taken.add(i); return i; }
+      }
+      return -1;
+    };
     if (!background) fg++;
     const worker = async () => {
-      while (next < missing.length) {
+      for (;;) {
         if (signal?.aborted) throw abortErr();
         while (background && fg > 0) await sleep(250, signal);
-        await this.block(missing[next++], signal);
+        const i = pick(); if (i < 0) return;
+        await this.block(i, signal);
       }
     };
-    try { await Promise.all(Array.from({ length: Math.min(parallel, missing.length) }, worker)); }
+    try {
+      await Promise.all(Array.from({ length: Math.min(parallel, this.n) }, worker));
+      if (!this.done) await Promise.all([...this.inflight.values()]).catch(() => {}); // 别处正在取的块
+    }
     finally { if (!background) fg--; }
   }
   async blob() {
@@ -177,6 +206,23 @@ export async function fetchBook(book, url, { onProgress, signal } = {}) {
     if (e.size && e.size !== book.size) { await drop(book.id); return fetchBook({ ...book, size: e.size }, url, { onProgress, signal }); }
     throw e;
   } finally { off?.(); }
+}
+
+// 「像 Blob 的」按需文件：解析器（zip.js、foliate 的 MOBI）只用 size / slice() / arrayBuffer()，
+// 读到哪一段才去取那几块。整段读取（FB2 等）走并行补齐。
+export function lazyFile(src, name = '', start = 0, end = src.size) {
+  const size = Math.max(0, end - start);
+  const norm = (x, d) => x == null ? d : x < 0 ? Math.max(0, size + x) : Math.min(size, x);
+  return {
+    lazy: true, name, type: '', size,
+    slice(a, b) { a = norm(a, 0); b = norm(b, size); return lazyFile(src, name, start + a, start + Math.max(a, b)); },
+    async arrayBuffer() {
+      if (!size) return new ArrayBuffer(0);
+      if (size > src.bs * 4 && !src.done) await src.fill();
+      return (await src.read(start, end)).buffer;
+    },
+    async text() { return new TextDecoder().decode(await this.arrayBuffer()); },
+  };
 }
 
 export async function cachedBlob(book) {

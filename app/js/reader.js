@@ -10,7 +10,11 @@ import { selectionQuads, mergeImported, exportPdf, tidy } from './annot.js';
 import { applyTheme, effectiveTheme, THEMES } from './theme.js';
 import { fragmentToMarkdown, texOf, copyText, makeZip, saveBlob } from './mdcopy.js';
 import { autoMode, autoFontSize, colsOf } from './layout.js';
-import { source as cacheSource, fetchBook, prefetch, cachedBlob } from './cache.js';
+import { source as cacheSource, fetchBook, prefetch, cachedBlob, lazyFile } from './cache.js';
+import { remoteTextBook } from './remotetext.js';
+
+// 按需读块即可打开的格式（解析器只读用到的部分）
+const LAZY = new Set(['epub', 'mobi', 'cbz']);
 
 const TURNS = [['curl', '仿真'], ['cover', '覆盖'], ['slide', '平移'], ['fade', '淡入']];
 const AUTO_PAGE_SEC = [0, 45, 28, 16];   // 自动翻页：每页停留秒数（慢 / 中 / 快）
@@ -120,6 +124,31 @@ export class Reader {
       return new FlowDoc(fb, this.stage);
     }
     let blob = book.local ? await store.localFile(book.id) : null;
+    // 云端书还没整本缓存时不等整本：EPUB / MOBI / CBZ 读到哪取到哪，TXT 由服务器按章下发；后台再把整本补齐
+    if (!blob && book.size && !book.local) {
+      const src = await cacheSource(book, api.fileUrl(book.id));
+      if (!src.done && LAZY.has(fmt)) {
+        src.warm(signal); // zip 的目录在文件尾，书的开头在文件头：两头同时取
+        const meterOff = src.onProgress(got => token === this.token && this.#loadStatus('正在取书', null, `已取 ${fmtMB(got)} · 全书 ${fmtMB(src.size)}` + speedOf(meter(got).speed)));
+        this.#loadStatus('正在取书', null, `全书 ${fmtMB(src.size)}`);
+        try {
+          const fb = await openFlowBook(lazyFile(src, book.name || book.path || ('book.' + fmt)), { name: book.name || book.path || ('book.' + fmt), format: fmt, title: book.title, author: book.author });
+          fb.whenLocal = () => src.whenDone();
+          if (!book.cover && !book.localCover) fb.getCover?.().then(c => c && store.saveCover(book.id, c).then(() => store.emit('books'))).catch(() => {});
+          prefetch(src);
+          return new FlowDoc(fb, this.stage);
+        } finally { meterOff(); }
+      }
+      if (!src.done && fmt === 'txt') {
+        this.#loadStatus('正在取书');
+        try {
+          const fb = await remoteTextBook(book, { at: store.state(book.id).progress?.pos?.s || 0, src, signal });
+          fb.format = fmt;
+          prefetch(src);
+          return new FlowDoc(fb, this.stage);
+        } catch (e) { if (e.name === 'AbortError') throw e; console.warn('按章取 TXT 失败，改为整本取', e); }
+      }
+    }
     if (!blob) blob = await fetchBook(book, api.fileUrl(book.id), { onProgress: bytes, signal });
     if (!blob) blob = await fetchWithProgress(api.fileUrl(book.id), (f, got, total) => bytes(got, total), signal);
     if (signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' });

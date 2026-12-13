@@ -8,7 +8,7 @@ const V = 'zb-' + BUILD;
 const COVERS = 'zb-covers';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'icons/icon.svg',
-  'js/main.js', 'js/util.js', 'js/db.js', 'js/cache.js', 'js/store.js', 'js/library.js', 'js/reader.js', 'js/pager.js', 'js/flow.js',
+  'js/main.js', 'js/util.js', 'js/db.js', 'js/cache.js', 'js/plain.js', 'js/remotetext.js', 'js/store.js', 'js/library.js', 'js/reader.js', 'js/pager.js', 'js/flow.js',
   'js/pdfdoc.js', 'js/annot.js', 'js/reflow.js', 'js/formats.js', 'js/markdown.js', 'js/mdcopy.js', 'js/opener.js', 'js/theme.js',
   'js/md5.js', 'js/summary.js', 'js/clipboard.js', 'js/layout.js',
   'vendor/purify.es.mjs', 'vendor/temml/Temml-Local.css', 'fonts/serif/serif.css', 'fonts/wenkai/wenkai.css',
