@@ -6,7 +6,8 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = +(process.env.PORT || 8730);
@@ -76,6 +77,12 @@ function send(res, code, body, headers = {}) {
   res.end(buf);
 }
 const json = (res, code, obj, extra = {}) => send(res, code, JSON.stringify(obj), { 'Content-Type': MIME.json, 'Cache-Control': 'no-store', ...extra });
+// 较大的 JSON（章节正文）压缩后再发：中文文本 gzip 后约剩三分之一
+function jsonGz(req, res, obj) {
+  const buf = Buffer.from(JSON.stringify(obj));
+  if (buf.length < 1024 || !/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return send(res, 200, buf, { 'Content-Type': MIME.json, 'Cache-Control': 'no-store' });
+  send(res, 200, zlib.gzipSync(buf, { level: 6 }), { 'Content-Type': MIME.json, 'Cache-Control': 'no-store, no-transform', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+}
 async function readBody(req, limit = 4 * 1024 * 1024) {
   const chunks = []; let n = 0;
   for await (const c of req) { n += c.length; if (n > limit) throw Object.assign(new Error('too large'), { code: 413 }); chunks.push(c); }
@@ -198,6 +205,45 @@ async function sweepParts() {
 setInterval(sweepParts, 3600e3).unref();
 sweepParts();
 
+// ---------- TXT 分章下发 ----------
+// 纯文本书在服务器上按章切好（与浏览器同一份 plain.js），打开时只发目录和当前位置附近的几章，
+// 其余章节按需再取；浏览器同时在后台把原文件取进本机缓存，取齐后改用本机解析。
+const TEXT_CACHE = path.join(DATA, 'textcache');
+let plainMod = null, plainVer = '';
+async function plainLib() {
+  if (plainMod) return plainMod;
+  for (const f of [path.join(APP, 'js', 'plain.js'), path.join(ROOT, '..', 'app', 'js', 'plain.js')]) {
+    let code; try { code = await fsp.readFile(f); } catch { continue; }
+    plainVer = crypto.createHash('md5').update(code).digest('hex').slice(0, 8);
+    return (plainMod = await import(pathToFileURL(f).href));
+  }
+  throw new Error('plain.js not found');
+}
+const textMem = new Map(); // id -> Promise<{ v, toc, sections:[{title, html, size}] }>，最近用过的几本
+const textLen = html => html.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt);/g, 'x').length;
+async function textBook(b) {
+  const file = path.join(BOOKS, b.path);
+  const st = await fsp.stat(file);
+  const { decodeText, plainSections } = await plainLib();
+  const v = `${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}-${plainVer}`;
+  const hit = textMem.get(b.id);
+  if (hit) { const x = await hit.catch(() => null); if (x?.v === v) { textMem.delete(b.id); textMem.set(b.id, hit); return x; } }
+  const p = (async () => {
+    const cacheFile = path.join(TEXT_CACHE, b.id.replace(/[^a-z0-9]/gi, '') + '.json');
+    const disk = await readJSON(cacheFile, null);
+    if (disk?.v === v) return disk;
+    const { sections, toc } = plainSections(decodeText(await fsp.readFile(file)));
+    const out = { v, toc, sections: sections.map(x => ({ title: x.title, html: x.html, size: textLen(x.html) })) };
+    await fsp.mkdir(TEXT_CACHE, { recursive: true });
+    await writeJSON(cacheFile, out).catch(() => {});
+    return out;
+  })();
+  textMem.set(b.id, p);
+  while (textMem.size > 4) textMem.delete(textMem.keys().next().value);
+  p.catch(() => textMem.delete(b.id));
+  return p;
+}
+
 // ---------- 进度同步 ----------
 // 结构：{ books: { [id]: { progress:{...,t}, marks:{items,t}, notes:{items,t}, stats:{[device]:{[day]:sec}} } }, settings:{..., t} }
 let stateCache = null, stateWrite = Promise.resolve();
@@ -282,6 +328,25 @@ async function api(req, res, route, url) {
     if (!file.startsWith(BOOKS + path.sep)) return json(res, 403, { error: 'forbidden' });
     // 统一以二进制交付，避免中间层按 charset 改写；private 防止 CDN 缓存
     return serveFile(req, res, file, { type: b.format === 'pdf' ? MIME.pdf : 'application/octet-stream', cache: 'private, max-age=604800', download: path.basename(b.path) });
+  }
+
+  // TXT 分章：
+  //   GET api/text/<id>?at=S        目录 + 各章标题与字数 + 第 S 章前后几章的正文（一次往返即可开读）
+  //   GET api/text/<id>?from=A&n=N  第 A 章起 N 章的正文（n 最多 64，且总量约 1 MB 为止）
+  if (name === 'text' && arg) {
+    const b = await findBook(arg); if (!b) return json(res, 404, { error: 'no book' });
+    if (b.format !== 'txt') return json(res, 400, { error: 'not a txt book' });
+    const t = await textBook(b);
+    const n = t.sections.length, q = url.searchParams;
+    const pick = (a, k) => {
+      a = Math.max(0, Math.min(n - 1, a | 0));
+      const html = []; let bytes = 0;
+      for (let i = a; i < n && html.length < k && (bytes < 1e6 || !html.length); i++) { html.push(t.sections[i].html); bytes += t.sections[i].html.length; }
+      return { from: a, html };
+    };
+    if (q.has('from')) return jsonGz(req, res, { v: t.v, ...pick(+q.get('from'), Math.min(64, Math.max(1, +q.get('n') || 4))) });
+    const at = Math.max(0, Math.min(n - 1, +q.get('at') || 0));
+    return jsonGz(req, res, { v: t.v, toc: t.toc, sections: t.sections.map(x => ({ title: x.title, size: x.size })), ...pick(at - 1, 4) });
   }
 
   if (name === 'cover' && arg) {

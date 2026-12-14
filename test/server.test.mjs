@@ -140,3 +140,36 @@ test('分片上传可按 MD5 编号续传：offset=-1 询问已收字节数', as
   assert.ok(r.ok);
   assert.equal(r.book.md5, sum);
 });
+
+test('TXT 按章下发：目录与当前章附近一次取回，其余按需取，与本机分章一致', async () => {
+  const { plainSections } = await import('../app/js/plain.js');
+  const chapters = Array.from({ length: 12 }, (_, i) => `第${i + 1}章 标题${i + 1}\n` + `这是第${i + 1}章的正文，<不是标签>&。\n`.repeat(30));
+  const text = '某书\n作者\n\n' + chapters.join('\n') + crypto.randomUUID();
+  const gbk = Buffer.from(text); // UTF-8
+  const up = await (await api(`upload?name=${encodeURIComponent('分章.txt')}`, { method: 'PUT', body: gbk })).json();
+  const id = up.book.id;
+  const want = plainSections(text).sections;
+
+  const r = await api(`text/${id}?at=5`, { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(r.status, 200);
+  const head = await r.json();
+  assert.equal(head.sections.length, want.length);
+  assert.deepEqual(head.toc, plainSections(text).toc);
+  assert.equal(head.from, 4);
+  assert.equal(head.html.length, 4);
+  head.html.forEach((h, k) => assert.equal(h, want[4 + k].html));
+  // 字数与浏览器里 textContent 的长度一致（实体算一个字）
+  assert.equal(head.sections[1].size, want[1].html.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt);/g, 'x').length);
+
+  const more = await (await api(`text/${id}?from=9&n=10`)).json();
+  assert.equal(more.v, head.v);
+  assert.equal(more.from, 9);
+  assert.equal(more.html.length, want.length - 9);
+  assert.equal(more.html.at(-1), want.at(-1).html);
+
+  // 第二次走缓存，结果相同
+  assert.deepEqual(await (await api(`text/${id}?at=5`)).json(), head);
+  // 非 TXT 拒绝
+  const md = await (await api(`upload?name=${encodeURIComponent('x.md')}`, { method: 'PUT', body: txt('# hi') })).json();
+  assert.equal((await api(`text/${md.book.id}`)).status, 400);
+});
