@@ -111,11 +111,18 @@ export class PdfDoc {
   }
 
   // ---------- 裁白边：抽样若干页，按奇偶页分别求内容边界 ----------
-  async computeCrop() {
+  // near：当前页。整本还在云端时只抽当前页往后几页（马上要读，反正要取），不为抽样把全书各处都取一遍
+  async computeCrop(near = 0) {
     if (this.cropComputed) { this.crop = this.cropComputed; return; }
     const n = this.n, picks = new Set();
-    for (const f of [.12, .2, .3, .4, .5, .6, .7, .8, .9]) picks.add(clamp(Math.round(f * (n - 1)), 0, n - 1));
-    for (let k = 3; k < Math.min(n, 9); k++) picks.add(k);
+    if (this.isLocal && !this.isLocal()) {
+      const a = clamp(Math.max(near, Math.min(3, n - 1)), 0, n - 1);
+      for (let k = a; k < Math.min(n, a + 8); k++) picks.add(k);
+      for (let k = a - 1; picks.size < 8 && k >= 0; k--) picks.add(k);
+    } else {
+      for (const f of [.12, .2, .3, .4, .5, .6, .7, .8, .9]) picks.add(clamp(Math.round(f * (n - 1)), 0, n - 1));
+      for (let k = 3; k < Math.min(n, 9); k++) picks.add(k);
+    }
     const res = { odd: [], even: [] };
     for (const i of picks) { const b = await this.#contentBox(i); if (b) res[i % 2 ? 'odd' : 'even'].push(b); }
     const agg = arr => {
