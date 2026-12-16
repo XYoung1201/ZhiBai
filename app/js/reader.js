@@ -77,7 +77,7 @@ export class Reader {
       onFirstPaint?.();
       this.#startSession();
       this.#scanAnnots();
-      if (doc.kind === 'pdf' && cropOn()) doc.computeCrop().then(() => { if (this.doc === doc && doc.crop && !this.#isScroll()) this.#mountView(this.anchor); });
+      if (doc.kind === 'pdf' && cropOn()) doc.computeCrop(this.anchor?.page).then(() => { if (this.doc === doc && doc.crop && !this.#isScroll()) this.#mountView(this.anchor); });
       if (doc.kind === 'flow') setTimeout(() => doc.ensureSizes().then(() => this.doc === doc && this.#updateUI()), 300);
       this.#hint();
     } catch (e) {
@@ -111,6 +111,8 @@ export class Reader {
           this.#loadStatus('正在取书', null, `全书 ${fmtMB(src.size)}`);
         }
         try { pdf = await PdfDoc.open({ blocks: src }, { signal }); } finally { off?.(); }
+        // 整本还在云端：遍历全书的活（扫自带批注）等后台补齐后再做，不和翻页抢带宽
+        if (!src.done) { pdf.whenLocal = () => src.whenDone(); pdf.isLocal = () => src.done; }
         this.#loadStatus('正在排版');
         prefetch(src);
       }
@@ -516,6 +518,7 @@ export class Reader {
     const pdf = this.doc?.kind === 'pdf' ? this.doc : this.doc?.book?.pdf;
     if (!pdf?.scanAnnots || store.pref(this.book.id).annScan === 1) return;
     const id = this.book.id, ac = this.annScan = new AbortController();
+    if (pdf.whenLocal) { await pdf.whenLocal(); if (ac.signal.aborted || this.book?.id !== id || this.annScan !== ac) return; }
     let found = 0;
     await pdf.scanAnnots(list => {
       if (ac.signal.aborted || this.book?.id !== id) return;
@@ -969,7 +972,7 @@ export class Reader {
       if (!isScroll) this.view.setEffect?.(this.#eff().turn);
     }
     if (keys.includes('pdfCrop') && this.doc.kind === 'pdf') {
-      if (cropOn()) await this.doc.computeCrop(); else this.doc.crop = null;
+      if (cropOn()) await this.doc.computeCrop(this.anchor?.page); else this.doc.crop = null;
       await this.#mountView(this.anchor); return;
     }
     if (keys.some(k => relayoutKeys.includes(k)) || remote) this.#relayout();
