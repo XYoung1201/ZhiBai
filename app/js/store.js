@@ -119,16 +119,20 @@ class Store extends Emitter {
   books = new Map();      // id -> book
   states = new Map();     // id -> { progress, marks, notes, stats }
   categories = [];
+  order = { keys: [], t: 0 }; // 书架的自定义顺序（书 id 或 's:丛书名'），随云端同步
   authed = false;
   offline = false;
   device = localStorage.getItem('zb-device') || (() => { const d = uid(); localStorage.setItem('zb-device', d); return d; })();
   #dirty = new Set();
   #settingsDirty = false;
+  #orderDirty = false;
 
   async init() {
     const saved = await db.get('kv', 'settings');
     if (saved) this.settings = migrate({ ...DEFAULTS, ...saved });
     for (const [id, st] of await db.entries('state')) this.states.set(id, st);
+    const order = await db.get('kv', 'order');
+    if (order?.keys) this.order = order;
     for (const [id, b] of await db.entries('books')) this.books.set(id, { ...b, id, local: true });
     const cached = await db.get('kv', 'catalog');
     if (cached) this.#applyCatalog(cached, false);
@@ -180,20 +184,25 @@ class Store extends Emitter {
       if (remote.settings && (remote.settings.t || 0) > (this.settings.t || 0)) {
         this.settings = migrate({ ...DEFAULTS, ...remote.settings }); db.put('kv', 'settings', this.settings); this.emit('settings', this.settings, true);
       }
+      if (remote.order?.keys && (remote.order.t || 0) > (this.order.t || 0)) {
+        this.order = remote.order; db.put('kv', 'order', this.order); this.emit('order');
+      } else if ((this.order.t || 0) > (remote.order?.t || 0)) { this.#orderDirty = true; this.sync(); } // 本机排过而云端还没有（如离线时排的）
       if (changed) this.emit('states');
     } catch {}
   }
 
   sync = debounce(async () => {
-    if (!this.authed || (!this.#dirty.size && !this.#settingsDirty)) return;
+    if (!this.authed || (!this.#dirty.size && !this.#settingsDirty && !this.#orderDirty)) return;
     const body = { books: {} };
     for (const id of this.#dirty) {
       const st = this.states.get(id); if (!st) continue;
       body.books[id] = { ...st, stats: st.stats?.[this.device] ? { [this.device]: st.stats[this.device] } : undefined };
     }
     if (this.#settingsDirty) body.settings = this.settings;
-    const ids = [...this.#dirty]; this.#dirty.clear(); this.#settingsDirty = false;
-    try { await api.push(body); } catch { ids.forEach(i => this.#dirty.add(i)); }
+    const sendOrder = this.#orderDirty;
+    if (sendOrder) body.order = this.order;
+    const ids = [...this.#dirty]; this.#dirty.clear(); this.#settingsDirty = false; this.#orderDirty = false;
+    try { await api.push(body); } catch { ids.forEach(i => this.#dirty.add(i)); if (sendOrder) this.#orderDirty = true; }
   }, 2500);
 
   // ---- 设置 ----
@@ -202,6 +211,13 @@ class Store extends Emitter {
     db.put('kv', 'settings', this.settings);
     this.#settingsDirty = true; this.sync();
     this.emit('settings', this.settings, false, patch);
+  }
+
+  // ---- 书架顺序 ----
+  setOrder(keys) {
+    this.order = { keys, t: Date.now() };
+    db.put('kv', 'order', this.order);
+    this.#orderDirty = true; this.sync();
   }
 
   // ---- 阅读状态 ----
