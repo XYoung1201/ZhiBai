@@ -147,7 +147,7 @@ export class Library {
     const open = () => isSeries ? this.#openSeries(it, el) : this.onOpen(b, $('.cover', el));
     el.addEventListener('click', open);
     el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
-    onLongPress(el, () => isSeries ? this.#openSeries(it, el) : this.showInfo(b));
+    this.#dragWire(el, () => isSeries ? this.#openSeries(it, el) : this.showInfo(b));
     if (!isTouch) tilt(el);
     return el;
   }
@@ -203,13 +203,20 @@ export class Library {
   }
   #sortKey(a, b) {
     const s = store.settings.sort;
+    if (s === 'custom') { // 拖动排出的顺序；还没排过的（新加的书）放最前，新的在先
+      const r = this.#rank, pa = r.get(a.it.key) ?? -1, pb = r.get(b.it.key) ?? -1;
+      return pa - pb || this.#addedOf(b.it) - this.#addedOf(a.it) || coll.compare(a.it.title, b.it.title);
+    }
     if (s === 'title') return coll.compare(a.it.title, b.it.title);
     if (s === 'added') return this.#addedOf(b.it) - this.#addedOf(a.it);
     if (s === 'progress') return this.#progOf(b.it) - this.#progOf(a.it) || this.#lastOf(b.it) - this.#lastOf(a.it);
     return this.#lastOf(b.it) - this.#lastOf(a.it) || this.#addedOf(b.it) - this.#addedOf(a.it) || coll.compare(a.it.title, b.it.title);
   }
+  #rank = new Map();
   #apply(animate) {
+    if (this.drag) return; // 拖动中由拖动自己摆位置，放下后再统一整理
     const shelf = this.ui.shelf;
+    this.#rank = new Map(store.order.keys.map((k, i) => [k, i]));
     const cards = [...this.cards.values()];
     const first = new Map();
     if (animate) for (const c of cards) if (!c.el.hidden) first.set(c, c.el.getBoundingClientRect());
@@ -221,7 +228,7 @@ export class Library {
     $$('.shelf-group', shelf).forEach(g => g.remove());
     const groups = this.cat === '全部' && !this.q ? this.#groups(shown) : null;
     if (groups) for (const [name, list] of groups) {
-      shelf.append(h('h2', { class: 'shelf-group' }, h('button', { onclick: () => { this.setCat(name); this.ui.cats.scrollIntoView({ block: 'start', behavior: 'smooth' }); } }, h('span', null, name), h('i', null, list.length), h('em', { html: icon('chevron') }))));
+      shelf.append(h('h2', { class: 'shelf-group', dataset: { cat: name } }, h('button', { onclick: () => { this.setCat(name); this.ui.cats.scrollIntoView({ block: 'start', behavior: 'smooth' }); } }, h('span', null, name), h('i', null, list.length), h('em', { html: icon('chevron') }))));
       for (const c of list) shelf.append(c.el);
     } else for (const c of shown) shelf.append(c.el);
     for (const c of hidden) shelf.append(c.el);
@@ -253,6 +260,160 @@ export class Library {
       shelf.append(ghost);
       ghost.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.94)' }], { duration: 220, easing: 'ease-out' }).onfinish = () => ghost.remove();
     }
+  }
+
+  // ---------- 拖动：换分类、自定义顺序 ----------
+  // 鼠标：按住拖动即可。触屏：长按约半秒书会浮起，接着拖动；浮起后不动就松手，仍是原来的「书籍详情」。
+  // 拖到别的书旁边 → 换位置（「全部」里拖进另一类的书堆也会换分类）；拖到上方的分类标签或分类题签上 → 换分类。
+  #dragWire(el, onLong) {
+    let p = null; // 按下但还没开始拖：{ id, x, y, mouse, armed, timer }
+    const flag = () => { el.dataset.longpressed = '1'; setTimeout(() => delete el.dataset.longpressed, 400); };
+    el.addEventListener('pointerdown', e => {
+      if (this.drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      clearTimeout(p?.timer);
+      const mouse = e.pointerType === 'mouse';
+      p = { id: e.pointerId, x: e.clientX, y: e.clientY, mouse, armed: mouse };
+      if (!mouse) p.timer = setTimeout(() => { if (!p) return; p.armed = true; flag(); navigator.vibrate?.(8); el.classList.add('lift'); }, 460);
+    });
+    el.addEventListener('pointermove', e => {
+      if (!p || e.pointerId !== p.id) return;
+      const d = Math.hypot(e.clientX - p.x, e.clientY - p.y);
+      if (!p.armed) { if (d > 8) { clearTimeout(p.timer); p = null; } return; } // 手指在滑动页面
+      if (d < 6) return;
+      const q = p; p = null;
+      if (this.q) { el.classList.remove('lift'); if (!q.mouse) toast('搜索时不能拖动排序'); return; }
+      flag(); this.#dragStart(el, e, q);
+    });
+    const up = e => {
+      if (!p || e.pointerId !== p.id) return;
+      clearTimeout(p.timer);
+      if (p.armed && !p.mouse) { el.classList.remove('lift'); onLong(); }
+      p = null;
+    };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', e => { if (p && e.pointerId === p.id) { clearTimeout(p.timer); el.classList.remove('lift'); p = null; } });
+    // 浮起之后不让页面跟着手指滚动
+    el.addEventListener('touchmove', e => { if (p?.armed || this.drag) e.preventDefault(); }, { passive: false });
+    // 长按或拖动之后的抬手不再合成一次点击（否则会点到刚弹出的详情页遮罩上把它关掉）
+    el.addEventListener('touchend', e => { if (el.dataset.longpressed && e.cancelable) e.preventDefault(); }, { passive: false });
+    el.addEventListener('contextmenu', e => { e.preventDefault(); if (!el.dataset.longpressed && !this.drag) onLong(); });
+    el.addEventListener('click', e => { if (el.dataset.longpressed || this.drag) { e.stopPropagation(); e.preventDefault(); } }, true);
+  }
+
+  #dragStart(el, e, start) {
+    const c = this.cards.get(el.dataset.key); if (!c) return;
+    const r = el.getBoundingClientRect();
+    const ghost = el.cloneNode(true);
+    ghost.classList.remove('lift'); ghost.classList.add('drag-ghost'); ghost.removeAttribute('tabindex');
+    Object.assign(ghost.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', transformOrigin: `${start.x - r.left}px ${start.y - r.top}px` });
+    this.root.append(ghost);
+    el.classList.remove('lift'); el.classList.add('dragging');
+    const head = this.root.querySelector('.lib-head').getBoundingClientRect();
+    this.ui.cats.style.top = Math.max(0, head.bottom) + 'px';
+    this.root.classList.add('dragging');
+    const d = this.drag = { el, it: c.it, ghost, ox: start.x - r.left, oy: start.y - r.top, x: e.clientX, y: e.clientY, from: el.nextElementSibling, target: null, lock: 0, raf: 0 };
+    const move = ev => { if (ev.pointerId !== e.pointerId) return; d.x = ev.clientX; d.y = ev.clientY; this.#dragMove(); };
+    const end = ev => { if (ev.pointerId !== e.pointerId) return; this.#dragEnd(ev.type !== 'pointercancel'); };
+    const key = ev => { if (ev.key === 'Escape') { ev.preventDefault(); this.#dragEnd(false); } };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end); addEventListener('keydown', key, true);
+    d.off = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); removeEventListener('keydown', key, true); };
+    const tick = () => { this.#autoScroll(); d.raf = requestAnimationFrame(tick); };
+    d.raf = requestAnimationFrame(tick);
+    this.#dragMove();
+  }
+
+  // 拖到窗口上下边缘时自动滚动；在分类栏两端时横向滚动分类栏
+  #autoScroll() {
+    const d = this.drag, edge = 70;
+    const head = this.ui.cats.getBoundingClientRect();
+    const top = Math.max(0, head.bottom - 10);
+    const v = d.y < top + edge && d.y > head.bottom ? -(1 - (d.y - top) / edge) : d.y > innerHeight - edge ? 1 - (innerHeight - d.y) / edge : 0;
+    if (v) { scrollBy(0, Math.round(v * 16)); this.#dragMove(); }
+    if (d.y >= head.top && d.y <= head.bottom) {
+      const n = this.ui.cats, nr = n.getBoundingClientRect();
+      const hv = d.x < nr.left + 40 ? -1 : d.x > nr.right - 40 ? 1 : 0;
+      if (hv) n.scrollLeft += hv * 8;
+    }
+  }
+
+  #dragMove() {
+    const d = this.drag; if (!d) return;
+    d.ghost.style.translate = `${d.x - d.ox - parseFloat(d.ghost.style.left)}px ${d.y - d.oy - parseFloat(d.ghost.style.top)}px`;
+    const t = document.elementFromPoint(d.x, d.y);
+    // 分类标签或分类题签：放下即换到那一类
+    const tab = t?.closest('.cat, .shelf-group');
+    const cat = tab && tab.dataset.cat;
+    const ok = cat && cat !== '全部' && cat !== LOCAL_CAT && cat !== (this.#catOf(d.it) || '未分类');
+    const target = ok ? tab : null;
+    if (target !== d.target) { d.target?.classList.remove('drop-on'); target?.classList.add('drop-on'); d.ghost.classList.toggle('shrink', !!target); d.target = target; if (target) navigator.vibrate?.(4); }
+    if (target || tab || performance.now() < d.lock) return;
+    // 书与书之间：边拖边让位
+    const card = t?.closest('.book');
+    if (!card || card === d.el || card.parentNode !== this.ui.shelf || card.hidden) return;
+    const r = card.getBoundingClientRect(), shelfW = this.ui.shelf.getBoundingClientRect().width;
+    const after = r.width > shelfW * .6 ? d.y > r.top + r.height / 2 : d.x > r.left + r.width / 2;
+    const ref = after ? card.nextSibling : card;
+    if (ref === d.el || ref === d.el.nextSibling) return;
+    const sibs = $$('.book:not([hidden]), .shelf-group', this.ui.shelf).filter(x => x !== d.el);
+    const first = new Map(sibs.map(x => [x, x.getBoundingClientRect()]));
+    this.ui.shelf.insertBefore(d.el, ref);
+    if (!document.documentElement.classList.contains('calm')) for (const x of sibs) {
+      const a = first.get(x), b = x.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
+      if (dx || dy) x.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.2,.7,.2,1)' });
+    }
+    d.lock = performance.now() + 200;
+  }
+
+  async #dragEnd(commit) {
+    const d = this.drag; if (!d) return;
+    d.off(); cancelAnimationFrame(d.raf);
+    d.target?.classList.remove('drop-on');
+    const { el, it, ghost } = d;
+    const fly = (to, fade) => {
+      const r = to.getBoundingClientRect(), cs = getComputedStyle(ghost), L = parseFloat(ghost.style.left), T = parseFloat(ghost.style.top);
+      const end = fade ? { translate: `${r.left + r.width / 2 - L - d.ox}px ${r.top + r.height / 2 - T - d.oy}px`, scale: '.15', rotate: '0deg', opacity: 0 }
+        : { translate: `${r.left - L}px ${r.top - T}px`, scale: '1', rotate: '0deg', opacity: 1 };
+      const anim = ghost.animate([{ translate: cs.translate, scale: cs.scale, rotate: cs.rotate, opacity: cs.opacity }, end], { duration: document.documentElement.classList.contains('calm') ? 0 : 240, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'forwards' });
+      return anim.finished.catch(() => {});
+    };
+    const finish = () => { ghost.remove(); el.classList.remove('dragging'); this.root.classList.remove('dragging'); this.ui.cats.style.top = ''; this.drag = null; };
+    if (!commit) { // 取消：回到原位
+      this.ui.shelf.insertBefore(el, d.from && d.from.parentNode === this.ui.shelf ? d.from : null);
+      await fly(el); finish(); this.#apply(false); return;
+    }
+    if (d.target) { // 放到分类上
+      const cat = d.target.dataset.cat;
+      this.ui.shelf.insertBefore(el, d.from && d.from.parentNode === this.ui.shelf ? d.from : null);
+      await fly(d.target, true); finish();
+      await this.#setCategory(it, cat === '未分类' ? '' : cat);
+      toast(`已移到「${cat}」`);
+      return;
+    }
+    await fly(el); finish();
+    if (el.nextElementSibling === d.from) { this.#apply(false); return; } // 没挪动
+    // 「全部」里按类分堆：落在哪一堆就归哪一类
+    let hd = el.previousElementSibling;
+    while (hd && !hd.classList.contains('shelf-group')) hd = hd.previousElementSibling;
+    const newCat = hd ? hd.dataset.cat : null;
+    this.#saveOrder($$('.book:not([hidden])', this.ui.shelf).map(x => x.dataset.key));
+    if (store.settings.sort !== 'custom') { store.set({ sort: 'custom' }); toast('已改为自定义顺序，可在右上角「更多」里换回'); }
+    if (newCat && newCat !== (this.#catOf(it) || '未分类')) { await this.#setCategory(it, newCat === '未分类' ? '' : newCat); toast(`已移到「${newCat}」`); }
+    else this.#apply(false);
+  }
+
+  // 把当前看到的这些书按新顺序放回它们在整份顺序里占的位置；其他书不动
+  #saveOrder(shown) {
+    const all = [...this.cards.values()].sort((a, b) => this.#sortKey(a, b)).map(c => c.it.key);
+    const set = new Set(shown); let i = 0;
+    const keys = all.map(k => set.has(k) ? shown[i++] : k);
+    const have = new Set(keys);
+    for (const k of store.order.keys) if (!have.has(k)) keys.push(k); // 别的设备上才有的书，顺序也留着
+    store.setOrder(keys);
+  }
+
+  async #setCategory(it, cat) {
+    const books = it.type === 'series' ? it.books : [it.book];
+    for (const b of books) if ((b.category || '') !== cat) await store.updateMeta(b.id, { category: cat });
   }
 
   // ---------- 丛书 ----------
@@ -583,9 +744,9 @@ export class Library {
 
   #moreMenu(anchor) {
     const s = store.settings;
-    const sorts = [['recent', '最近阅读'], ['title', '书名'], ['added', '加入时间'], ['progress', '阅读进度']];
+    const sorts = [['recent', '按最近阅读'], ['title', '按书名'], ['added', '按加入时间'], ['progress', '按阅读进度'], ['custom', '自定义（拖动书籍排序）']];
     this.#menu(anchor, [
-      ...sorts.map(([k, l]) => ['sort', (s.sort === k ? '✓ ' : '　 ') + '按' + l, () => { store.set({ sort: k }); this.#apply(true); }]),
+      ...sorts.map(([k, l]) => ['sort', (s.sort === k ? '✓ ' : '　 ') + l, () => { store.set({ sort: k }); this.#apply(true); }]),
       ['list', s.view === 'list' ? '切换为书架视图' : '切换为列表视图', () => { store.set({ view: s.view === 'list' ? 'grid' : 'list' }); this.#applyView(); }],
       store.authed ? ['logout', '断开云端书库', async () => { await api.logout(); store.authed = false; localStorage.setItem('zb-authed', '0'); await store.refresh().catch(() => {}); location.reload(); }] : ['key', '打开云端书库…', () => this.#login()],
     ]);

@@ -173,3 +173,23 @@ test('TXT 按章下发：目录与当前章附近一次取回，其余按需取�
   const md = await (await api(`upload?name=${encodeURIComponent('x.md')}`, { method: 'PUT', body: txt('# hi') })).json();
   assert.equal((await api(`text/${md.book.id}`)).status, 400);
 });
+
+test('书架自定义顺序随状态同步，按时间取新', async () => {
+  const post = body => api('state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+  await post({ order: { keys: ['a', 'b', 'c', 'a', 5], t: 100 } });
+  assert.deepEqual((await (await api('state')).json()).order, { keys: ['a', 'b', 'c'], t: 100 });
+  await post({ order: { keys: ['c', 'b'], t: 50 } }); // 旧的不覆盖新的
+  assert.deepEqual((await (await api('state')).json()).order.keys, ['a', 'b', 'c']);
+  await post({ order: { keys: ['c', 'a', 'b'], t: 200 } });
+  assert.deepEqual((await (await api('state')).json()).order.keys, ['c', 'a', 'b']);
+});
+
+test('改分类写入书目（空字符串即未分类）', async () => {
+  const r = await (await api(`upload?name=${encodeURIComponent('分类.txt')}`, { method: 'PUT', body: txt('分类测试') })).json();
+  const id = r.book.id;
+  const set = category => api('meta/' + id, { method: 'POST', body: JSON.stringify({ category }) });
+  await set('文学');
+  assert.equal((await (await api('catalog')).json()).books.find(b => b.id === id).category, '文学');
+  await set('');
+  assert.equal((await (await api('catalog')).json()).books.find(b => b.id === id).category, '');
+});

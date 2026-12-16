@@ -71,6 +71,7 @@ async function boot() {
   document.documentElement.classList.add('ready');
   store.on('books', () => { if (!current) library.render(); });
   store.on('states', () => { if (!current) library.render(); });
+  store.on('order', () => { if (!current) library.render(); });
   store.on('auth', () => library.render());
   store.on('settings', (s, remote, patch = {}) => {
     applyTheme(s);

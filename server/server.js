@@ -245,11 +245,16 @@ async function textBook(b) {
 }
 
 // ---------- 进度同步 ----------
-// 结构：{ books: { [id]: { progress:{...,t}, marks:{items,t}, notes:{items,t}, stats:{[device]:{[day]:sec}} } }, settings:{..., t} }
+// 结构：{ books: { [id]: { progress:{...,t}, marks:{items,t}, notes:{items,t}, stats:{[device]:{[day]:sec}} } }, settings:{..., t}, order:{keys,t} }
 let stateCache = null, stateWrite = Promise.resolve();
 async function getState() { if (!stateCache) stateCache = await readJSON(STATE, { books: {}, settings: null }); return stateCache; }
 function mergeState(dst, src) {
   if (src.settings && (!dst.settings || (src.settings.t || 0) > (dst.settings.t || 0))) dst.settings = src.settings;
+  // 书架的自定义顺序：{ keys: [书 id 或 's:丛书名', ...], t }，整份按时间取新
+  const o = src.order;
+  if (o && Array.isArray(o.keys) && (!dst.order || (+o.t || 0) > (dst.order.t || 0))) {
+    dst.order = { keys: [...new Set(o.keys.filter(k => typeof k === 'string' && k.length <= 300))].slice(0, 20000), t: +o.t || Date.now() };
+  }
   for (const [id, e] of Object.entries(src.books || {})) {
     const d = dst.books[id] || (dst.books[id] = {});
     for (const k of ['progress', 'marks', 'notes', 'meta']) {
