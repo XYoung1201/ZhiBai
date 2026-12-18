@@ -12,6 +12,7 @@ import { fragmentToMarkdown, texOf, copyText, makeZip, saveBlob } from './mdcopy
 import { autoMode, autoFontSize, colsOf } from './layout.js';
 import { source as cacheSource, fetchBook, prefetch, cachedBlob, lazyFile } from './cache.js';
 import { remoteTextBook } from './remotetext.js';
+import { openMenu, closeMenu, nativeWanted, fromTouch } from './ctxmenu.js';
 
 // 按需读块即可打开的格式（解析器只读用到的部分）
 const LAZY = new Set(['epub', 'mobi', 'cbz']);
@@ -374,6 +375,113 @@ export class Reader {
     pop.style.left = x + 'px'; pop.style.top = y + 'px';
     pop.classList.toggle('below', below);
     pop.style.setProperty('--ax', clamp(rc.left + rc.width / 2 - x, 16, pw - 16) + 'px');
+  }
+
+  // ================= 右键菜单 =================
+  // 右键点在哪儿，菜单就先给那儿能做的事：选中的文字 → 划线/笔记/复制/搜索；划线 → 换色/笔记/删除；
+  // 链接、插图、公式各有几项；下面再跟上本书常用的操作（书签、目录、排版、夜读、全屏……）。
+  #ctxMenu(e) {
+    if (this.root.hidden || !this.doc || nativeWanted(e) || fromTouch(e)) return;
+    if (!this.stage.contains(e.target) && e.target !== this.root && !e.target.closest?.('.r-hud, .r-dim, .r-ribbon')) return;
+    e.preventDefault();
+    this.sel = null; this.#onSelection.flush(); this.#hideSel(); this.ui.notePop.classList.remove('show');
+    const items = [], flow = this.doc.kind === 'flow', pdf = this.doc.kind === 'pdf';
+    const sel = getSelection(), hasSel = sel && !sel.isCollapsed && sel.toString().trim() && this.sel && this.stage.contains(sel.anchorNode);
+    const swatches = (label, on, run) => ({ label, swatches: COLORS.map(([c, name]) => ({ cls: 'c-' + c, title: name, on: on === c, run: () => run(c) })) });
+    // 选中的文字
+    if (hasSel) {
+      const sl = this.sel, short = sl.text.replace(/\s+/g, ' ').slice(0, 16) + (sl.text.length > 16 ? '…' : '');
+      items.push(
+        { head: `「${short}」` },
+        swatches('划线', null, c => { this.sel = sl; this.#addNote(c); }),
+        { icon: 'note', label: '划线并写笔记…', run: () => { this.sel = sl; this.#addNote('y', true); } },
+        { icon: 'copy', label: '复制', kbd: navigator.platform.startsWith('Mac') ? '⌘C' : 'Ctrl+C', run: async () => { toast((await copyText(sl.md || sl.text)) ? '已复制' : '复制失败'); getSelection()?.removeAllRanges(); } },
+        { icon: 'search', label: '在书中搜索', run: () => { getSelection()?.removeAllRanges(); this.#openSearch(sl.text.slice(0, 30)); } });
+    }
+    // 已有的划线 / PDF 批注
+    const mark = !hasSel && e.target.closest?.('mark.hl');
+    const ann = !hasSel && !mark && pdf ? document.elementsFromPoint(e.clientX, e.clientY).find(el => el.matches?.('.ann-q, .ann-pin, .ann-box')) : null;
+    const n = (mark || ann) && this.notes.find(x => x.id === (mark || ann).dataset.id);
+    if (n) {
+      const drawing = n.kind === 'pdf' && !n.quads && n.type !== 'Text' && n.type !== 'FreeText';
+      const snip = (n.text || n.note || '').replace(/\s+/g, ' ');
+      items.push(
+        { head: snip ? `「${snip.slice(0, 16)}${snip.length > 16 ? '…' : ''}」` : '批注' },
+        drawing ? null : swatches('换颜色', n.color, c => this.#updateNote(n, { color: c })),
+        { icon: 'note', label: n.note ? '修改笔记…' : '写笔记…', run: async () => { const r = await this.#editNote(n); if (r) this.#updateNote(n, r); } },
+        { icon: 'copy', label: n.note ? '复制原文和笔记' : '复制原文', run: async () => toast((await copyText([n.text, n.note].filter(Boolean).join('\n\n'))) ? '已复制' : '复制失败') },
+        { icon: 'trash', label: n.aid ? '删除这条批注' : '删除划线', danger: true, run: () => { this.#removeNote(n); toast('已删除'); } },
+        '-');
+    }
+    // 链接
+    const a = !hasSel && e.target.closest?.('a[href]');
+    if (a) {
+      const href = a.getAttribute('href') || '', ext = /^(https?:|mailto:)/i.test(href);
+      items.push(
+        { icon: ext ? 'link' : 'jump', label: ext ? '在新标签页打开链接' : '跳到链接处', run: () => ext ? window.open(href, '_blank', 'noopener') : this.#onLink(a, e) },
+        ext ? { icon: 'copy', label: '复制链接地址', run: async () => toast((await copyText(href)) ? '链接已复制' : '复制失败') } : null,
+        '-');
+    }
+    // 插图
+    const img = !hasSel && e.target.closest?.('img, svg image');
+    const src = img && (img.currentSrc || img.src || img.getAttribute('href'));
+    if (src) items.push(
+      { icon: 'expand', label: '在新标签页查看图片', run: () => window.open(src, '_blank', 'noopener') },
+      { icon: 'download', label: '保存图片', run: async () => { try { const bl = await (await fetch(src)).blob(); saveBlob(bl, `${this.book.title}-插图.${(bl.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '')}`); } catch { toast('保存失败'); } } },
+      '-');
+    // 公式
+    const tex = !hasSel && e.target.closest?.('[data-tex]');
+    if (tex) items.push({ icon: 'copy', label: '复制公式（LaTeX）', run: async () => toast((await copyText(texOf(tex))) ? '公式已复制' : '复制失败') }, '-');
+
+    // 选中文字、点在划线上：只给这几项，菜单短一些
+    if (hasSel || n) { openMenu(items, { x: e.clientX, y: e.clientY }); return; }
+    // 本书常用
+    const marked = !!this.#isMarkedHere();
+    const canTts = flow && 'speechSynthesis' in window;
+    const canFull = !this.ui.fullBtn.hidden;
+    const night = effectiveTheme(store.settings) === 'ink';
+    const scroll = !(this.view instanceof Pager);
+    items.push(
+      !a && !src && !tex ? { head: this.book.title } : null,
+      scroll ? null : { icon: 'back', label: '上一页', kbd: '←', run: () => this.turn(-1) },
+      scroll ? null : { icon: 'chevron', label: '下一页', kbd: '→', run: () => this.turn(1) },
+      { icon: marked ? 'bookmarkFill' : 'bookmark', label: marked ? '移除本页书签' : '为本页加书签', kbd: 'B', run: () => this.toggleMark() },
+      '-',
+      { icon: 'toc', label: '目录', kbd: 'T', run: () => { this.#tab = 'toc'; this.#openSheet('toc'); } },
+      { icon: 'layers', label: '书签与笔记', run: () => { this.#tab = 'notes'; this.#openSheet('toc'); } },
+      { icon: 'search', label: '书内搜索', kbd: '/', run: () => this.#openSearch() },
+      { icon: 'jump', label: '跳转', sub: [
+        { icon: 'back', label: pdf ? '上一章节' : '上一章', run: () => this.#jumpChapter(-1) },
+        { icon: 'chevron', label: pdf ? '下一章节' : '下一章', run: () => this.#jumpChapter(1) },
+        '-',
+        { icon: 'undo', label: '回到开头', run: () => this.go(pdf ? { page: 0 } : { s: 0, o: 0 }) },
+        { icon: 'jump', label: '跳到页码或百分比…', run: () => this.#openSheet('more') },
+      ] },
+      '-',
+      { icon: 'type', label: '阅读设置', run: () => this.#openSheet('type') },
+      flow ? { icon: 'plus', label: '字号放大', kbd: '+', run: () => this.#setSize(this.#fontSize() + 1) } : null,
+      flow ? { icon: 'minus', label: '字号缩小', kbd: '-', run: () => this.#setSize(this.#fontSize() - 1) } : null,
+      !flow && this.view?.setZoom ? { icon: 'zoomIn', label: '缩放', sub: [
+        { icon: 'zoomIn', label: '放大', kbd: '+', run: () => this.view.setZoom(this.view.zoom * 1.2) },
+        { icon: 'zoomOut', label: '缩小', kbd: '-', run: () => this.view.setZoom(this.view.zoom / 1.2) },
+        { icon: 'expand', label: '适应宽度', kbd: '0', run: () => this.view.fitWidth?.() },
+      ] } : null,
+      { icon: night ? 'sun' : 'moon', label: night ? '换回日间' : '夜读', kbd: 'D', run: () => toggleNight() },
+      canFull ? { icon: document.fullscreenElement ? 'shrink' : 'expand', label: document.fullscreenElement ? '退出全屏' : '全屏', kbd: 'F', run: () => this.#fullscreen() } : null,
+      '-',
+      { icon: 'auto', label: this.autoT ? '停止自动翻页' : '自动翻页', kbd: 'A', run: () => this.autoT ? this.#stopAuto() : this.#startAuto() },
+      canTts ? { icon: 'volume', label: this.tts ? '停止听书' : '听书', run: () => this.tts ? this.#stopTts() : this.#startTts() } : null,
+      { icon: 'page', label: this.root.classList.contains('chrome') ? '隐藏工具栏' : '显示工具栏', kbd: 'M', run: () => this.#chrome(!this.root.classList.contains('chrome')) },
+      '-',
+      { icon: 'more', label: '这本书', sub: [
+        { icon: 'link', label: '复制这本书的链接', run: async () => toast((await copyText(bookLink(this.book))) ? '已复制这本书的链接' : '复制失败') },
+        { icon: 'download', label: '下载原书', run: () => this.#downloadOriginal() },
+        this.notes.some(x => !x.del) ? { icon: 'note', label: '导出笔记', run: () => this.#exportNotes() } : null,
+        { icon: 'stats', label: '阅读统计…', run: () => this.#openSheet('more') },
+      ].filter(Boolean) },
+      { icon: 'back', label: '回到书架', kbd: 'Esc', run: () => this.onExit?.() },
+    );
+    openMenu(items, { x: e.clientX, y: e.clientY, note: '按住 Shift 再右键，可用浏览器自带的菜单' });
   }
 
   // ================= 划线与笔记 =================
@@ -789,7 +897,7 @@ export class Reader {
       tile('auto', this.autoT ? '停止自动翻页' : '自动翻页', () => { this.autoT ? this.#stopAuto() : this.#startAuto(); }, { on: !!this.autoT }),
       tile('volume', this.tts ? '停止听书' : '听书', () => { this.tts ? this.#stopTts() : this.#startTts(); }, { on: !!this.tts, disabled: !canTts, title: canTts ? '' : 'PDF 原版不能朗读，可在排版里切到「重排」' }),
       tile('sun', s.keepAwake ? '常亮：开' : '常亮：关', () => { store.set({ keepAwake: !s.keepAwake }); this.#renderMorePanel(); }, { on: s.keepAwake }),
-      tile('link', '复制链接', async () => { const ok = await copyText(location.href.split('#')[0] + '#/b/' + b.id); toast(ok ? '已复制这本书的链接（需在同一书库打开）' : '复制失败'); }),
+      tile('link', '复制链接', async () => { const ok = await copyText(bookLink(b)); toast(ok ? '已复制这本书的链接（需在同一书库打开）' : '复制失败'); }),
       tile('download', '下载原书', () => this.#downloadOriginal()),
     );
     const seg = (key, opts) => h('div', { class: 'seg', role: 'radiogroup' }, opts.map(([v, label]) => h('button', { class: s[key] === v ? 'on' : '', onclick: () => {
@@ -816,17 +924,7 @@ export class Reader {
       canTts ? row('听书语速', seg('ttsRate', [[.8, '慢'], [1, '中'], [1.25, '快'], [1.6, '很快']])) : '',
       h('p', { class: 'row-note more-note' }, isTouch ? '自动翻页或听书时，轻点页面即可停止。' : '自动翻页或听书时，点一下页面即可停止 · A 开关自动翻页 · F 全屏'));
   }
-  async #downloadOriginal() {
-    const b = this.book, name = b.name || `${b.title}.${b.format}`;
-    try {
-      const local = b.local ? await store.localFile(b.id) : null;
-      if (local) return saveBlob(local, name);
-      const cached = b.cloud ? await cachedBlob(b) : null; // 已缓存在本机：不必再下载一遍
-      if (cached) return saveBlob(cached, name);
-      if (b.cloud) { const a = h('a', { href: api.fileUrl(b.id), download: name }); document.body.append(a); a.click(); a.remove(); return; }
-      toast('找不到这本书的文件');
-    } catch (e) { toast('下载失败：' + e.message); }
-  }
+  #downloadOriginal() { return downloadBook(this.book); }
 
   // 自动翻页：翻页模式每隔几十秒翻一页（速度在 interval 里实时读取）；滚动模式匀速向下滚
   #startAuto() {
@@ -1075,6 +1173,7 @@ export class Reader {
     r.addEventListener('pointerup', () => setTimeout(() => ui.bubble.classList.remove('show'), 400));
 
     document.addEventListener('selectionchange', () => this.#onSelection());
+    this.root.addEventListener('contextmenu', e => this.#ctxMenu(e));
     // Markdown 书：选中的文字和公式复制出去的是 Markdown 原文（公式还原为 $…$ / $$…$$）
     document.addEventListener('copy', e => {
       if (this.root.hidden || !this.doc || this.doc.kind !== 'flow' || this.book?.format !== 'md' || this.editing) return;
@@ -1166,6 +1265,20 @@ export class Reader {
 }
 
 const cropOn = () => store.settings.pdfCrop === 'auto' ? innerWidth < 600 : !!store.settings.pdfCrop;
+
+// 下载原书：本机有文件或已缓存就直接存，不再走网络（书架右键菜单也用它）
+export async function downloadBook(b) {
+  const name = b.name || `${b.title}.${b.format}`;
+  try {
+    const local = b.local ? await store.localFile(b.id) : null;
+    if (local) return saveBlob(local, name);
+    const cached = b.cloud ? await cachedBlob(b) : null; // 已缓存在本机：不必再下载一遍
+    if (cached) return saveBlob(cached, name);
+    if (b.cloud) { const a = h('a', { href: api.fileUrl(b.id), download: name }); document.body.append(a); a.click(); a.remove(); return; }
+    toast('找不到这本书的文件');
+  } catch (e) { toast('下载失败：' + e.message); }
+}
+export const bookLink = b => location.href.split('#')[0] + '#/b/' + b.id;
 
 export function toggleNight() {
   const s = store.settings;

@@ -347,7 +347,7 @@ export class PdfScroll {
     this.io = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? this.#show(e.target) : this.#hide(e.target); }, { root: this.el, rootMargin: '120% 0px' });
     this.el.addEventListener('scroll', () => { cancelAnimationFrame(this.raf); this.raf = requestAnimationFrame(() => this.#report()); }, { passive: true });
     let down;
-    this.el.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+    this.el.addEventListener('pointerdown', e => { down = e.button > 0 ? null : { x: e.clientX, y: e.clientY, t: performance.now() }; }); // 右键不算轻点
     this.el.addEventListener('pointerup', e => {
       if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 || performance.now() - down.t > 600) return;
       const sel = getSelection(); if (sel && !sel.isCollapsed && sel.toString().trim()) return;

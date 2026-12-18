@@ -333,7 +333,7 @@ export class FlowScroll {
     // 不用 IntersectionObserver：它只在「进出」时回调，章节较短时哨兵一直在视野内，一旦某次回调被忙碌标记吞掉就再也不会触发，表现为「滑不动」。
     this.el.addEventListener('scroll', () => this.#onScroll(), { passive: true });
     let down;
-    this.el.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now(), target: e.target }; });
+    this.el.addEventListener('pointerdown', e => { down = e.button > 0 ? null : { x: e.clientX, y: e.clientY, t: performance.now(), target: e.target }; }); // 右键不算轻点
     this.el.addEventListener('pointerup', e => {
       if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8 || performance.now() - down.t > 600) return;
       const sel = getSelection(); if (sel && !sel.isCollapsed && sel.toString().trim()) return;
