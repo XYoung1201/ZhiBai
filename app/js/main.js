@@ -5,6 +5,7 @@ import { Library } from './library.js';
 import { Reader } from './reader.js';
 import { openBook, closeBook } from './opener.js';
 import { applyTheme, watchTime, THEMES, effectiveTheme } from './theme.js';
+import { routeEssay } from './essays.js';
 
 const libRoot = $('#library'), readRoot = $('#reader');
 let library, reader, current = null, coverEl = null, libY = 0, reloading = false;
@@ -51,6 +52,7 @@ async function close({ fromPop = false } = {}) {
 }
 
 function route() {
+  if (routeEssay()) return;
   const m = /^#\/b\/([\w-]+)/.exec(location.hash);
   if (m && (!current || current.id !== m[1])) {
     const b = store.books.get(m[1]);
@@ -78,7 +80,8 @@ async function boot() {
     if (current) reader.onSettings(s, remote, remote ? Object.keys(s).reduce((o, k) => (o[k] = s[k], o), {}) : patch);
   });
   addEventListener('popstate', route);
-  if (location.hash.startsWith('#/b/')) {
+  if (location.hash.startsWith('#/a/')) routeEssay();
+  else if (location.hash.startsWith('#/b/')) {
     // 等云端书目到位再打开
     for (let i = 0; i < 40 && !store.books.get(location.hash.slice(4)); i++) await sleep(100);
     route();
