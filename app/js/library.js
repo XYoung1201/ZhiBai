@@ -7,6 +7,7 @@ import { fromClipboard, fromDataTransfer, textToFile } from './clipboard.js';
 import { toggleNight, downloadBook, bookLink } from './reader.js';
 import { openMenu, nativeWanted, fromTouch } from './ctxmenu.js';
 import { THEMES, effectiveTheme } from './theme.js';
+import { essayShelf } from './essays.js';
 
 const coll = new Intl.Collator('zh-Hans-CN', { numeric: true });
 const PALETTE = [['#3F5566', '#E9E4D8'], ['#8A5136', '#F2E6D6'], ['#3D6A63', '#E6EFEA'], ['#6E5A73', '#EEE6EE'], ['#A48B4F', '#FAF3E2'], ['#56664E', '#ECF0E4'], ['#2F2E2C', '#E8E4DA'], ['#7F3540', '#F4E5E4'], ['#4E6A86', '#E6EDF3'], ['#8C7A5B', '#F5EFE3']];
@@ -69,6 +70,7 @@ export class Library {
     if (!total) this.#renderWelcome();
     this.#renderGreeting();
     this.#renderHero();
+    if (!this.ui.essays.childElementCount) this.ui.essays.replaceChildren(...essayShelf());
     const { cats, counts } = this.#categories(items);
     if (!cats.includes(this.cat)) this.cat = '全部';
     this.ui.cats.replaceChildren(...cats.map(c => h('button', { class: 'cat' + (c === this.cat ? ' on' : ''), dataset: { cat: c }, role: 'tab', 'aria-selected': c === this.cat, onclick: () => this.setCat(c), oncontextmenu: e => this.#catMenu(c, e) }, h('span', null, c), h('i', null, counts.get(c)))), h('span', { class: 'cat-ink', 'aria-hidden': 'true' }));
@@ -1051,6 +1053,7 @@ const TEMPLATE = `
 </header>
 <main class="lib-main">
   <section class="hero" data-ref="hero" hidden></section>
+  <section class="essays" data-ref="essays" aria-label="专题长文"></section>
   <nav class="cats" data-ref="cats" role="tablist" aria-label="分类"></nav>
   <section class="shelf" data-ref="shelf" aria-live="polite"></section>
   <div class="none" data-ref="none" hidden></div>
