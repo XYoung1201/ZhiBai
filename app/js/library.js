@@ -4,7 +4,8 @@ import { store, api } from './store.js';
 import { ACCEPT, formatOf, peekMeta, metaFromName } from './formats.js';
 import { md5Blob } from './md5.js';
 import { fromClipboard, fromDataTransfer, textToFile } from './clipboard.js';
-import { toggleNight } from './reader.js';
+import { toggleNight, downloadBook, bookLink } from './reader.js';
+import { openMenu, nativeWanted, fromTouch } from './ctxmenu.js';
 import { THEMES, effectiveTheme } from './theme.js';
 
 const coll = new Intl.Collator('zh-Hans-CN', { numeric: true });
@@ -70,7 +71,7 @@ export class Library {
     this.#renderHero();
     const { cats, counts } = this.#categories(items);
     if (!cats.includes(this.cat)) this.cat = '全部';
-    this.ui.cats.replaceChildren(...cats.map(c => h('button', { class: 'cat' + (c === this.cat ? ' on' : ''), dataset: { cat: c }, role: 'tab', 'aria-selected': c === this.cat, onclick: () => this.setCat(c) }, h('span', null, c), h('i', null, counts.get(c)))), h('span', { class: 'cat-ink', 'aria-hidden': 'true' }));
+    this.ui.cats.replaceChildren(...cats.map(c => h('button', { class: 'cat' + (c === this.cat ? ' on' : ''), dataset: { cat: c }, role: 'tab', 'aria-selected': c === this.cat, onclick: () => this.setCat(c), oncontextmenu: e => this.#catMenu(c, e) }, h('span', null, c), h('i', null, counts.get(c)))), h('span', { class: 'cat-ink', 'aria-hidden': 'true' }));
     this.#syncCards(items);
     this.#apply(false);
     requestAnimationFrame(() => this.#moveInk(false));
@@ -105,9 +106,11 @@ export class Library {
         h('button', { class: 'btn', html: icon('play') + '<span>继续</span>', onclick: e => { e.stopPropagation(); this.onOpen(b, $('.cover', main)); } })));
     main.addEventListener('click', () => this.onOpen(b, $('.cover', main)));
     main.addEventListener('keydown', e => e.key === 'Enter' && this.onOpen(b, $('.cover', main)));
+    main.addEventListener('contextmenu', e => this.#heroMenu(b, e, main));
     const mini = rest.slice(0, 6).map(x => {
       const el = h('button', { class: 'hero-mini', title: x.title }, this.cover(x, 'sm'), h('span', { class: 't' }, x.title), h('span', { class: 'p' }, pct(this.#prog(x))));
       el.onclick = () => this.onOpen(x, $('.cover', el));
+      el.addEventListener('contextmenu', e => this.#heroMenu(x, e, el));
       return el;
     });
     hero.replaceChildren(main, mini.length ? h('div', { class: 'hero-rest' }, h('span', { class: 'eyebrow' }, '也在读'), h('div', { class: 'hero-rest-list' }, mini)) : '');
@@ -147,7 +150,7 @@ export class Library {
     const open = () => isSeries ? this.#openSeries(it, el) : this.onOpen(b, $('.cover', el));
     el.addEventListener('click', open);
     el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
-    this.#dragWire(el, () => isSeries ? this.#openSeries(it, el) : this.showInfo(b));
+    this.#dragWire(el, () => isSeries ? this.#openSeries(it, el) : this.showInfo(b), e => this.#itemMenu(this.cards.get(it.key)?.it || it, e, el));
     if (!isTouch) tilt(el);
     return el;
   }
@@ -265,7 +268,7 @@ export class Library {
   // ---------- 拖动：换分类、自定义顺序 ----------
   // 鼠标：按住拖动即可。触屏：长按约半秒书会浮起，接着拖动；浮起后不动就松手，仍是原来的「书籍详情」。
   // 拖到别的书旁边 → 换位置（「全部」里拖进另一类的书堆也会换分类）；拖到上方的分类标签或分类题签上 → 换分类。
-  #dragWire(el, onLong) {
+  #dragWire(el, onLong, onMenu) {
     let p = null; // 按下但还没开始拖：{ id, x, y, mouse, armed, timer }
     const flag = () => { el.dataset.longpressed = '1'; setTimeout(() => delete el.dataset.longpressed, 400); };
     el.addEventListener('pointerdown', e => {
@@ -296,7 +299,13 @@ export class Library {
     el.addEventListener('touchmove', e => { if (p?.armed || this.drag) e.preventDefault(); }, { passive: false });
     // 长按或拖动之后的抬手不再合成一次点击（否则会点到刚弹出的详情页遮罩上把它关掉）
     el.addEventListener('touchend', e => { if (el.dataset.longpressed && e.cancelable) e.preventDefault(); }, { passive: false });
-    el.addEventListener('contextmenu', e => { e.preventDefault(); if (!el.dataset.longpressed && !this.drag) onLong(); });
+    // 鼠标右键：这本书的菜单；触屏长按仍走上面的浮起与详情
+    el.addEventListener('contextmenu', e => {
+      if (e.shiftKey) return;
+      e.preventDefault();
+      if (el.dataset.longpressed || this.drag) return;
+      if (fromTouch(e)) onLong(); else onMenu(e);
+    });
     el.addEventListener('click', e => { if (el.dataset.longpressed || this.drag) { e.stopPropagation(); e.preventDefault(); } }, true);
   }
 
@@ -416,6 +425,119 @@ export class Library {
     for (const b of books) if ((b.category || '') !== cat) await store.updateMeta(b.id, { category: cat });
   }
 
+  // ---------- 右键菜单 ----------
+  // 书：读、详情、换分类、标记读完、链接、下载、存云端、移除；丛书：打开、续读、换分类；
+  // 分类标签：只看此类、改名、解散；书架空白处：导入、排序、视图、日夜、云端。
+  async #toCloud(b) {
+    const f = await store.localFile(b.id); if (!f) { toast('本机找不到这本书的文件'); return; }
+    this.#upload([{ file: new File([f], b.name || `${b.title}.${b.format}`), title: b.title, author: b.author || '', category: b.category && b.category !== LOCAL_CAT ? b.category : '', summary: b.summary || '' }]);
+  }
+  async #removeLocal(b) {
+    if (!b.cloud && !confirm(`从本机移除《${b.title}》？阅读记录会保留。`)) return false;
+    await store.removeLocal(b.id); toast(b.cloud ? '本机副本已删除' : '已移除'); return true;
+  }
+  async #removeCloud(b) {
+    if (!confirm(`将《${b.title}》移出云端书库？\n文件会移到服务器的回收目录，可找回。`)) return false;
+    try { await api.remove(b.id); await store.refresh(); toast('已移出'); return true; } catch (e) { toast('操作失败：' + e.message); return false; }
+  }
+  #allCats() { return [...new Set([...store.categories, ...this.#books().map(x => x.category).filter(Boolean)])].filter(c => c !== LOCAL_CAT && c !== '未分类'); }
+  #catSub(it) {
+    const cur = this.#catOf(it);
+    const move = async c => { if (c === cur) return; await this.#setCategory(it, c); toast(`已移到「${c || '未分类'}」`); };
+    return [
+      ...this.#allCats().map(c => ({ label: c, checked: c === cur, run: () => move(c) })),
+      { label: '未分类', checked: !cur, run: () => move('') },
+      '-',
+      { icon: 'plus', label: '新分类…', run: () => { const c = (prompt('新分类名称') || '').trim(); if (c) move(c); } },
+    ];
+  }
+  #itemMenu(it, e, el) {
+    if (it.type === 'series') return this.#seriesMenu(it, e, el);
+    this.#bookMenu(store.books.get(it.book.id) || it.book, e, $('.cover', el));
+  }
+  #heroMenu(b, e, el) {
+    if (nativeWanted(e) || fromTouch(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    this.#bookMenu(store.books.get(b.id) || b, e, $('.cover', el));
+  }
+  #bookMenu(b, e, coverEl) {
+    const st = store.state(b.id), p = st.progress?.pct || 0, done = this.#finished(b);
+    const it = { type: 'book', key: b.id, book: b, category: b.category };
+    openMenu([
+      { head: b.title + (b.author ? ' · ' + b.author : '') },
+      { icon: 'play', label: p && !done ? `继续阅读（${pct(p)}）` : '开始阅读', run: () => this.onOpen(b, coverEl) },
+      p ? { icon: 'undo', label: '从头读', run: () => { store.setProgress(b.id, { pos: null, pct: 0, label: '' }); this.onOpen(b, coverEl); } } : null,
+      { icon: 'info', label: '书籍详情', run: () => this.showInfo(b) },
+      { icon: 'edit', label: '改书名、作者…', run: () => { this.showInfo(b); setTimeout(() => { const t = $('.info .inline-edit', this.ui.sheet); t?.focus(); t?.select(); }, 140); } },
+      '-',
+      { icon: 'folder', label: '移到分类', sub: this.#catSub(it) },
+      done ? { icon: 'undo', label: '标为未读', run: () => { store.setProgress(b.id, { pos: null, pct: 0, label: '' }); this.render(); toast('已标为未读'); } }
+        : { icon: 'check', label: '标为读完', run: () => { store.setProgress(b.id, { ...st.progress, pct: 1, finished: true }); this.render(); toast('已标为读完'); } },
+      '-',
+      { icon: 'link', label: '复制书籍链接', run: async () => { try { await navigator.clipboard.writeText(bookLink(b)); toast('链接已复制（需在同一书库打开）'); } catch { toast('复制失败'); } } },
+      { icon: 'download', label: '下载原书', run: () => downloadBook(b) },
+      b.local && !b.cloud && store.authed ? { icon: 'cloud', label: '存入云端', run: () => this.#toCloud(b) } : null,
+      '-',
+      b.local ? { icon: 'trash', label: b.cloud ? '删除本机副本' : '从本机移除…', danger: true, run: () => this.#removeLocal(b) } : null,
+      b.cloud && store.authed ? { icon: 'trash', label: '移出云端书库…', danger: true, run: () => this.#removeCloud(b) } : null,
+    ], { x: e.clientX, y: e.clientY });
+  }
+  #seriesMenu(it, e, el) {
+    const reading = it.books.filter(b => this.#lastRead(b) && !this.#finished(b)).sort((a, b) => this.#lastRead(b) - this.#lastRead(a))[0];
+    const next = reading || it.books.find(b => !this.#finished(b));
+    openMenu([
+      { head: `${it.title} · ${it.books.length} 卷` },
+      { icon: 'layers', label: '打开丛书', run: () => this.#openSeries(it, el) },
+      next ? { icon: 'play', label: `${reading ? '继续读' : '开始读'}《${next.title.replace(it.title, '').replace(/^\s*[·:：-]\s*/, '') || next.title}》`, run: () => this.onOpen(next, $('.cover', el)) } : null,
+      '-',
+      { icon: 'folder', label: '整套移到分类', sub: this.#catSub(it) },
+    ], { x: e.clientX, y: e.clientY });
+  }
+  #catMenu(c, e) {
+    if (nativeWanted(e) || fromTouch(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    const real = c !== '全部' && c !== LOCAL_CAT && c !== '未分类';
+    const books = () => this.#books().filter(b => b.category === c);
+    openMenu([
+      { head: c === '全部' ? '全部书籍' : `分类「${c}」` },
+      { icon: 'grid', label: c === '全部' ? '显示全部' : `只看「${c}」`, disabled: this.cat === c, run: () => this.setCat(c) },
+      real ? '-' : null,
+      real ? { icon: 'edit', label: '重命名分类…', run: async () => {
+        const name = (prompt(`把分类「${c}」改名为`, c) || '').trim();
+        if (!name || name === c) return;
+        if ([LOCAL_CAT, '全部', '未分类'].includes(name)) { toast('这个名字留作他用了，换一个吧'); return; }
+        const was = this.cat === c;
+        for (const b of books()) await store.updateMeta(b.id, { category: name });
+        if (was) this.setCat(name);
+        toast(`已改名为「${name}」`);
+      } } : null,
+      real ? { icon: 'trash', label: '解散分类…', danger: true, run: async () => {
+        const list = books();
+        if (!confirm(`解散分类「${c}」？\n其中 ${list.length} 本书会回到「未分类」，书本身不受影响。`)) return;
+        for (const b of list) await store.updateMeta(b.id, { category: '' });
+        toast(`分类「${c}」已解散`);
+      } } : null,
+    ], { x: e.clientX, y: e.clientY });
+  }
+  #shelfMenu(e) {
+    const s = store.settings, night = effectiveTheme(s) === 'ink';
+    const sorts = [['recent', '最近阅读'], ['title', '书名'], ['added', '加入时间'], ['progress', '阅读进度'], ['custom', '自定义（拖动排序）']];
+    const mac = /Mac|iP/.test(navigator.platform);
+    openMenu([
+      { icon: 'file', label: '导入书籍文件…', run: () => pickFiles({ accept: ACCEPT }).then(f => this.import(f)) },
+      { icon: 'folder', label: '导入整个文件夹…', run: () => pickFiles({ directory: true }).then(f => this.import(f)) },
+      { icon: 'paste', label: '从粘贴板导入', kbd: mac ? '⌘V' : 'Ctrl+V', run: () => this.pasteImport() },
+      '-',
+      { icon: 'search', label: '搜索书架', kbd: '/', run: () => { this.root.classList.add('search-focus'); this.ui.q.focus(); this.ui.q.select(); } },
+      { icon: 'sort', label: '排序方式', sub: sorts.map(([k, l]) => ({ label: l, checked: s.sort === k, run: () => { store.set({ sort: k }); this.#apply(true); } })) },
+      { icon: s.view === 'list' ? 'grid' : 'list', label: s.view === 'list' ? '书架视图' : '列表视图', run: () => { store.set({ view: s.view === 'list' ? 'grid' : 'list' }); this.#applyView(); } },
+      { icon: night ? 'sun' : 'moon', label: night ? '换回日间' : '换到夜间', run: () => toggleNight() },
+      '-',
+      store.authed ? { icon: 'cloud', label: '刷新云端书目', run: async () => { await store.refresh(); this.render(); toast('书目已是最新'); } }
+        : { icon: 'key', label: '打开云端书库…', run: () => this.#login() },
+    ], { x: e.clientX, y: e.clientY, note: '按住 Shift 再右键，可用浏览器自带的菜单' });
+  }
+
   // ---------- 丛书 ----------
   #openSeries(it, from) {
     const grid = h('div', { class: 'shelf series-grid' });
@@ -426,6 +548,11 @@ export class Library {
       if (done) wrap.append(h('span', { class: 'done', html: icon('check') }));
       const card = h('article', { class: 'book', tabindex: 0 }, wrap, h('div', { class: 'meta' }, h('h3', { class: 't' }, b.title.replace(it.title, '').replace(/^\s*[·:：-]\s*/, '') || b.title), h('p', { class: 'a' }, [FORMAT_NAME[b.format], b.pages ? b.pages + ' 页' : '', p > 0 && !done ? pct(p) : ''].filter(Boolean).join(' · '))));
       card.onclick = () => { this.closeSheet(); this.onOpen(b, $('.cover', card)); };
+      card.addEventListener('contextmenu', e => { // 鼠标右键：这一卷的菜单（先于下面长按的处理）
+        if (e.shiftKey || fromTouch(e)) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        this.closeSheet(); this.#bookMenu(store.books.get(b.id) || b, e, null);
+      });
       onLongPress(card, () => { this.closeSheet(); this.showInfo(b); });
       grid.append(card);
     }
@@ -472,9 +599,9 @@ export class Library {
     const acts = h('div', { class: 'info-acts' },
       h('button', { class: 'btn', html: icon('play') + `<span>${p ? '继续阅读' : '开始阅读'}</span>`, onclick: () => { this.closeSheet(); this.onOpen(b, null); } }),
       p ? h('button', { class: 'btn ghost', onclick: () => { store.setProgress(b.id, { pos: null, pct: 0, label: '' }); this.closeSheet(); this.onOpen(b, null); } }, '从头读') : null,
-      b.local && !b.cloud && store.authed ? h('button', { class: 'btn ghost', html: icon('cloud') + '<span>存入云端</span>', onclick: async () => { const f = await store.localFile(b.id); if (f) { this.closeSheet(); this.#upload([{ file: new File([f], b.name || `${b.title}.${b.format}`), title: b.title, author: b.author || '', category: b.category && b.category !== LOCAL_CAT ? b.category : '', summary: b.summary || '' }]); } } }) : null,
-      b.local ? h('button', { class: 'btn ghost danger', html: icon('trash') + `<span>${b.cloud ? '删除本机副本' : '从本机移除'}</span>`, onclick: async () => { if (!b.cloud && !confirm(`从本机移除《${b.title}》？阅读记录会保留。`)) return; await store.removeLocal(b.id); this.closeSheet(); toast('已移除'); } }) : null,
-      b.cloud && store.authed ? h('button', { class: 'btn ghost danger', html: icon('trash') + '<span>移出云端书库</span>', onclick: async () => { if (!confirm(`将《${b.title}》移出云端书库？\n文件会移到服务器的回收目录，可找回。`)) return; try { await api.remove(b.id); await store.refresh(); this.closeSheet(); toast('已移出'); } catch (e) { toast('操作失败：' + e.message); } } }) : null,
+      b.local && !b.cloud && store.authed ? h('button', { class: 'btn ghost', html: icon('cloud') + '<span>存入云端</span>', onclick: () => { this.closeSheet(); this.#toCloud(b); } }) : null,
+      b.local ? h('button', { class: 'btn ghost danger', html: icon('trash') + `<span>${b.cloud ? '删除本机副本' : '从本机移除'}</span>`, onclick: async () => { if (await this.#removeLocal(b)) this.closeSheet(); } }) : null,
+      b.cloud && store.authed ? h('button', { class: 'btn ghost danger', html: icon('trash') + '<span>移出云端书库</span>', onclick: async () => { if (await this.#removeCloud(b)) this.closeSheet(); } }) : null,
     );
     this.openSheet(h('div', { class: 'info' },
       h('div', { class: 'info-top' }, coverBox, h('div', { class: 'info-main' }, titleRow, author, h('label', { class: 'cat-pick' }, h('span', null, '分类'), cat))),
@@ -804,6 +931,13 @@ export class Library {
       fromDataTransfer(e.clipboardData).then(r => this.#importPasted(r));
     });
     ui.themeBtn.onclick = () => toggleNight();
+    // 书架空白处、页头的右键：书架菜单（书、分类标签各有自己的菜单，已先处理）
+    this.root.addEventListener('contextmenu', e => {
+      if (e.defaultPrevented || this.root.hidden || document.documentElement.classList.contains('reading') || nativeWanted(e) || fromTouch(e)) return;
+      if (e.target.closest('.lib-sheet, .menu, a[href]') || this.root.classList.contains('sheet-open')) return;
+      e.preventDefault();
+      this.#shelfMenu(e);
+    });
     ui.moreBtn.onclick = e => this.#moreMenu(e.currentTarget);
     ui.keyBtn.onclick = () => this.#login();
     ui.scrim.onclick = () => this.closeSheet();
