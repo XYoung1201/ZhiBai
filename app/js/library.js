@@ -137,13 +137,10 @@ export class Library {
   #card(it) {
     const isSeries = it.type === 'series';
     const b = isSeries ? it.books[0] : it.book;
-    const done = !isSeries && this.#finished(b);
     const coverWrap = h('div', { class: 'cover-wrap' + (isSeries ? ' stack' : '') });
     if (isSeries) {
       it.books.slice(0, 3).reverse().forEach((x, i, arr) => { const c = this.cover(x); c.style.setProperty('--k', arr.length - 1 - i); coverWrap.append(c); });
-      coverWrap.append(h('span', { class: 'vols' }, `${it.books.length} 卷`));
     } else coverWrap.append(this.cover(b));
-    if (done) coverWrap.append(h('span', { class: 'done', html: icon('check') }));
     if (!isSeries && b.local && !b.cloud) coverWrap.append(h('span', { class: 'badge-local', title: '仅在本机', html: icon('device') }));
     const el = h('article', { class: 'book' + (isSeries ? ' series' : ''), tabindex: 0, dataset: { key: it.key }, role: 'button', 'aria-label': it.title },
       coverWrap,
@@ -190,11 +187,12 @@ export class Library {
 
   cover(b, size = '') {
     const box = h('div', { class: 'cover ' + size });
+    const page = b.format === 'html' || b.format === 'pdf'; // 封面就是一页内容
     const gen = () => { box.classList.add('gen'); box.replaceChildren(...genCover(b)); const [c1, c2] = PALETTE[strHash(b.title) % PALETTE.length]; box.style.setProperty('--c1', c1); box.style.setProperty('--c2', c2); };
     const useImg = src => {
       const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', draggable: false });
-      img.onload = () => box.classList.add('loaded');
-      img.onerror = () => { img.remove(); gen(); };
+      img.onload = () => { box.classList.add('loaded'); box.classList.toggle('page', page); };
+      img.onerror = () => { img.remove(); box.classList.remove('page'); gen(); };
       img.src = src; box.append(img);
     };
     if (b.cover && b.cloud) useImg(api.coverUrl(b.id, b.coverV));
@@ -576,9 +574,7 @@ export class Library {
   #openSeries(it, from) {
     const grid = h('div', { class: 'shelf series-grid' });
     for (const b of it.books) {
-      const done = this.#finished(b);
       const wrap = h('div', { class: 'cover-wrap' }, this.cover(b));
-      if (done) wrap.append(h('span', { class: 'done', html: icon('check') }));
       const card = h('article', { class: 'book', tabindex: 0 }, wrap, h('div', { class: 'meta' }, h('h3', { class: 't' }, b.title.replace(it.title, '').replace(/^\s*[·:：-]\s*/, '') || b.title), h('p', { class: 'a' }, b.pages ? b.pages + ' 页' : ''), this.#status([b])));
       card.onclick = () => { this.closeSheet(); this.onOpen(b, $('.cover', card)); };
       card.addEventListener('contextmenu', e => { // 鼠标右键：这一卷的菜单（先于下面长按的处理）

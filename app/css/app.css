@@ -116,9 +116,10 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .slider::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: var(--surface-2); box-shadow: 0 0 0 1px var(--line-2), 0 2px 6px rgba(0, 0, 0, .18); }
 
 /* ================= 书架 ================= */
-.library { overflow-x: clip; min-height: 100dvh; padding: 0 calc(16px + var(--sar)) calc(40px + var(--sab)) calc(16px + var(--sal)); }
+/* --pad：页边。窄屏 22px，随窗口变宽到 72px；再宽就把内容居中 */
+.library { --pad: max(clamp(22px, 5vw, 72px), (100vw - 1320px) / 2); overflow-x: clip; min-height: 100dvh; padding: 0 calc(var(--pad) + var(--sar)) calc(56px + var(--sab)) calc(var(--pad) + var(--sal)); }
 .library.behind { pointer-events: none; }
-.lib-head { position: sticky; top: 0; z-index: 20; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; margin: 0 calc(-16px - var(--sar)) 0 calc(-16px - var(--sal)); padding: calc(10px + var(--sat)) calc(14px + var(--sar)) 10px calc(16px + var(--sal)); transition: background-color .3s, box-shadow .3s, backdrop-filter .3s; }
+.lib-head { position: sticky; top: 0; z-index: 20; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; margin: 0 calc(0px - var(--pad) - var(--sar)) 0 calc(0px - var(--pad) - var(--sal)); padding: calc(10px + var(--sat)) calc(var(--pad) - 8px + var(--sar)) 10px calc(var(--pad) + var(--sal)); transition: background-color .3s, box-shadow .3s, backdrop-filter .3s; }
 .library.scrolled .lib-head { background: var(--glass); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3); box-shadow: 0 1px 0 var(--line); }
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .seal { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 5px; background: var(--seal); color: #FBF3EA; font: 600 13px/1.02 var(--font-kai); letter-spacing: 0; text-align: center; box-shadow: inset 0 0 0 1.5px rgba(255, 245, 235, .35), 0 1px 2px rgba(120, 30, 20, .25); transform: rotate(-3deg); }
@@ -161,7 +162,7 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .lib-main { max-width: 1320px; margin: 0 auto; }
 
 /* 继续阅读 */
-.hero { display: grid; gap: 18px; margin: 14px 0 26px; transition: opacity .3s, transform .4s var(--ease); }
+.hero { display: grid; gap: 32px; margin: 18px 0 40px; transition: opacity .3s, transform .4s var(--ease); }
 .library.searching .hero { display: none; }
 .eyebrow { display: block; font-size: 12px; letter-spacing: .18em; color: var(--ink-3); margin-bottom: 6px; }
 .hero-main { position: relative; display: grid; grid-template-columns: auto 1fr; gap: 20px; align-items: center; padding: 18px; border-radius: var(--r-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-1); cursor: pointer; overflow: hidden; transition: transform .35s var(--ease), box-shadow .35s; }
@@ -180,7 +181,7 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .hero-info .where { margin: 0 0 14px; font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hero-info .btn { height: 36px; padding: 0 16px; }
 .hero-rest { min-width: 0; }
-.hero-rest-list { display: flex; gap: 14px; overflow-x: auto; padding: 4px 2px 8px; scrollbar-width: none; scroll-snap-type: x proximity; }
+.hero-rest-list { display: flex; gap: 24px; overflow-x: auto; padding: 4px 2px 8px; scrollbar-width: none; scroll-snap-type: x proximity; }
 .hero-rest-list::-webkit-scrollbar { display: none; }
 .hero-mini { flex: none; width: 96px; text-align: left; scroll-snap-align: start; transition: transform .3s var(--ease); }
 .hero-mini:hover { transform: translateY(-3px); }
@@ -188,7 +189,7 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .hero-mini .t { display: block; margin-top: 7px; font-size: 12px; line-height: 1.35; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .hero-mini .p { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 @media (min-width: 900px) {
-  .hero { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: stretch; margin-top: 20px; }
+  .hero { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: stretch; gap: 56px; margin: 32px 0 64px; }
   .hero-main { padding: 26px 28px; gap: 28px; }
   .hero-book { width: 160px; }
   .hero-info h2 { font-size: 25px; }
@@ -197,8 +198,8 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 }
 
 /* 分类 */
-.cats { position: relative; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px 30px; padding: 4px 16px 14px; scroll-padding: 0 16px; scroll-margin-top: 72px; }
-.cats::before { content: ''; position: absolute; left: 16px; right: 16px; bottom: 0; height: 1px; background: linear-gradient(90deg, var(--line), var(--line) 60%, transparent); }
+.cats { position: relative; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; margin: 0 calc(0px - var(--pad)) 40px; padding: 4px var(--pad) 16px; scroll-padding: 0 var(--pad); scroll-margin-top: 72px; }
+.cats::before { content: ''; position: absolute; left: var(--pad); right: var(--pad); bottom: 0; height: 1px; background: linear-gradient(90deg, var(--line), var(--line) 60%, transparent); }
 .cats::-webkit-scrollbar { display: none; }
 .cat { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 5px; height: 34px; padding: 0 calc(14px - .06em) 0 14px; line-height: 1; border-radius: 999px; font-size: 14px; color: var(--ink-2); letter-spacing: .06em; transition: color .3s; }
 .cat i { font-style: normal; font-size: 11px; line-height: 1; padding-top: .15em; color: var(--ink-4); font-variant-numeric: tabular-nums; transition: color .3s; }
@@ -207,10 +208,10 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .cat.on i { color: var(--accent); }
 .cat-ink { position: absolute; z-index: 0; left: 0; top: 4px; height: 34px; border-radius: 999px; background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent); transition: transform .5s var(--ease-water), width .5s var(--ease-water); pointer-events: none; }
 .library.searching .cats { opacity: .55; }
-@media (min-width: 560px) { .cats { margin-bottom: 38px; } }
+@media (min-width: 560px) { .cats { margin-bottom: 56px; } }
 
 /* 分组题签 */
-.shelf-group { grid-column: 1 / -1; margin: 30px 0 -6px; font: inherit; }
+.shelf-group { grid-column: 1 / -1; margin: 28px 0 -8px; font: inherit; }
 .shelf-group:first-child { margin-top: 0; }
 .shelf-group button { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 0; text-align: left; color: var(--ink); }
 .shelf-group span { font: 600 18px/1.3 var(--font-display); letter-spacing: .28em; }
@@ -218,17 +219,17 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .shelf-group em { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; align-self: center; height: 1px; margin-left: 6px; background: linear-gradient(90deg, var(--line), transparent 85%); color: var(--ink-4); }
 .shelf-group em .ic { width: 16px; height: 16px; margin-right: -2px; background: var(--bg); padding-left: 6px; box-sizing: content-box; transition: transform .3s var(--ease), color .3s; }
 .shelf-group button:hover em .ic { transform: translateX(3px); color: var(--accent); }
-@media (min-width: 560px) { .shelf-group { margin-top: 44px; } .shelf-group span { font-size: 19px; } }
+@media (min-width: 560px) { .shelf-group { margin-top: 48px; } .shelf-group span { font-size: 19px; } }
 .library.list-view .shelf-group { margin: 26px 0 6px; }
 .library.list-view .shelf-group:first-child { margin-top: 0; }
 
 /* 书格 */
-.shelf { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 18px; }
-@media (min-width: 560px) { .shelf { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 36px 26px; } }
-@media (min-width: 1100px) { .shelf { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 46px 34px; } }
-.book { position: relative; min-width: 0; cursor: pointer; outline: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.shelf { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 44px 28px; }
+@media (min-width: 560px) { .shelf { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 56px 40px; } }
+@media (min-width: 1100px) { .shelf { grid-template-columns: repeat(auto-fill, minmax(214px, 1fr)); gap: 76px 60px; } }
+.book { position: relative; display: flex; flex-direction: column; min-width: 0; cursor: pointer; outline: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .book:focus-visible .cover-wrap { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
-.cover-wrap { position: relative; aspect-ratio: 5 / 7; perspective: 800px; --rx: 0deg; --ry: 0deg; }
+.cover-wrap { position: relative; flex: none; aspect-ratio: 5 / 7; perspective: 800px; --rx: 0deg; --ry: 0deg; }
 .cover { position: relative; width: 100%; aspect-ratio: 5 / 7; border-radius: 2px 5px 5px 2px; overflow: hidden; background: var(--bg-2); box-shadow: var(--shadow-1), 0 0 0 .5px rgba(0, 0, 0, .06); container-type: inline-size; transform-origin: left center; }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .5s ease; }
 .cover.loaded img { opacity: 1; }
@@ -239,34 +240,35 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 @media (hover: hover) {
   .book:hover .cover-wrap > .cover { translate: 0 -6px; box-shadow: var(--shadow-2); transition: transform .12s linear, box-shadow .45s var(--ease), translate .45s var(--ease); }
   .book:hover .cover::after { opacity: 1; }
-  .book.series:hover .cover-wrap > .cover { translate: calc(var(--k, 0) * 9px) calc(-6px - var(--k, 0) * 4px); }
+  .book.series:hover .cover-wrap > .cover { translate: calc(var(--k, 0) * 3px) calc(-6px - var(--k, 0) * 3px); }
 }
 .book:active .cover-wrap > .cover { scale: .97; }
-.cover-wrap .done { position: absolute; z-index: 4; right: -6px; top: -6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--surface-2); box-shadow: var(--shadow-1); }
-.cover-wrap .done .ic { width: 14px; height: 14px; stroke-width: 2.4; }
 .badge-local { position: absolute; z-index: 4; right: 6px; bottom: 6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: rgba(20, 20, 18, .42); color: #fff; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 .badge-local .ic { width: 14px; height: 14px; }
-.book .meta { padding-top: 14px; }
-.book .t { margin: 0; font: 500 14px/1.42 var(--font-ui); color: var(--ink); letter-spacing: .01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.book .meta { flex: 1; display: flex; flex-direction: column; padding-top: 20px; }
+.book .t { margin: 0; font: 600 16px/1.5 var(--font-display); color: var(--ink); letter-spacing: .04em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .book .t mark { background: none; color: var(--accent); font-weight: 700; }
-.book .a { margin: 3px 0 0; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.book .a { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .book .a:empty { display: none; }
-.b-state { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; line-height: 1; color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.b-fmt { flex: 0 1 auto; min-width: 0; padding: 4px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; font-weight: 600; letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.b-bar { flex: 1 1 24px; min-width: 24px; height: 4px; border-radius: 4px; background: var(--line-2); overflow: hidden; }
+/* 一根细线是进度，线下左边是文件类型、右边是读到哪；贴着卡片底部，同一排的线对齐 */
+.b-state { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 10px 12px; margin-top: auto; padding-top: 16px; font-size: 12px; line-height: 1; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.b-bar { order: -1; flex: 0 0 100%; height: 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .b-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.b-fmt { flex: 0 1 auto; min-width: 0; color: var(--ink-3); font-size: 11.5px; letter-spacing: .1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .b-pc { flex: none; }
 .b-state.is-new .b-pc { color: var(--ink-3); }
 .b-state.is-done .b-pc { color: var(--accent-ink); }
 /* 截取网页封面用的小窗：看不见，但必须留在视口里 */
 .web-shot { position: fixed; left: 0; top: 0; z-index: -1; border: 0; opacity: 0; pointer-events: none; transform: scale(.2); transform-origin: 0 0; }
-@media (max-width: 559px) { .book .t { font-size: 13px; } .book .a { font-size: 11px; } }
+@media (max-width: 559px) { .book .t { font-size: 15px; } .book .a { font-size: 12px; } .book .meta { padding-top: 16px; } }
 
-/* 丛书叠放 */
-.cover-wrap.stack > .cover { transform-origin: center bottom; }
-.cover-wrap.stack > .cover[style*="--k: 1"] { translate: 7px -6px; rotate: 1.4deg; filter: brightness(.9); }
-.cover-wrap.stack > .cover[style*="--k: 2"] { translate: 13px -11px; rotate: 2.6deg; filter: brightness(.8); }
-.cover-wrap .vols { position: absolute; z-index: 5; left: 7px; bottom: 7px; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: #fff; background: rgba(20, 20, 18, .5); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); letter-spacing: .05em; }
+/* 丛书叠放：几卷向右上方平移露出一角，整叠收在自己的格子里，不挤到旁边的书 */
+.book .cover-wrap.stack > .cover { inset: auto auto 0 0; width: 90%; height: 90%; }
+.book .cover-wrap.stack > .cover[style*="--k: 1"] { left: 5%; bottom: 5%; filter: brightness(.92); }
+.book .cover-wrap.stack > .cover[style*="--k: 2"] { left: 10%; bottom: 10%; filter: brightness(.84); }
+/* 网页、PDF 的封面是一页纸，不加书脊的压痕，免得盖住左边的字 */
+.cover.page::before { background: none; }
+.cover.page { border-radius: 4px; }
 
 /* 生成的封面 */
 .cover.gen { background: linear-gradient(160deg, var(--c1), color-mix(in srgb, var(--c1) 78%, #000)); color: var(--c2); }
@@ -293,14 +295,15 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .cat.drop-on { color: var(--accent-ink); background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); transform: scale(1.08); transition: transform .2s var(--ease), color .2s; }
 .shelf-group.drop-on button { color: var(--accent-ink); }
 .shelf-group.drop-on em { background: linear-gradient(90deg, var(--accent), transparent 85%); height: 2px; }
-.library.list-view .shelf { grid-template-columns: 1fr; gap: 2px; }
-.library.list-view .book { display: grid; grid-template-columns: 72px 1fr; gap: 18px; align-items: center; padding: 10px 8px; border-radius: 12px; }
+.library.list-view .shelf { grid-template-columns: 1fr; gap: 12px; }
+.library.list-view .book { display: grid; grid-template-columns: 72px 1fr; gap: 24px; align-items: center; margin: 0 -12px; padding: 14px 12px; border-radius: 14px; }
 .library.list-view .book:hover { background: var(--surface); }
-.library.list-view .cover-wrap .vols, .library.list-view .badge-local, .library.list-view .done { display: none; }
+.library.list-view .badge-local { display: none; }
+.library.list-view .cover-wrap.stack > .cover { width: 100%; height: 100%; }
 .library.list-view .book .meta { padding: 0; }
 .library.list-view .book .t { -webkit-line-clamp: 1; font-size: 14.5px; }
 .library.list-view .cover-wrap.stack > .cover[style*="--k: 1"], .library.list-view .cover-wrap.stack > .cover[style*="--k: 2"] { display: none; }
-@media (min-width: 900px) { .library.list-view .shelf { grid-template-columns: 1fr 1fr; column-gap: 24px; } }
+@media (min-width: 900px) { .library.list-view .shelf { grid-template-columns: 1fr 1fr; column-gap: 64px; } }
 
 .none { padding: 64px 16px; text-align: center; color: var(--ink-2); font-size: 15px; }
 .none small { display: block; margin-top: 8px; color: var(--ink-3); font-size: 12.5px; }
@@ -333,7 +336,7 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
 .sheet-head > div { display: flex; flex-direction: column; min-width: 0; }
 .sheet-head b { font: 600 17px/1.4 var(--font-display); letter-spacing: .04em; }
 .sheet-head span { font-size: 12.5px; color: var(--ink-3); }
-.series-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 30px 22px; padding: 6px 2px 8px; }
+.series-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 40px 36px; padding: 12px 2px 12px; }
 .lib-scrim { touch-action: none; }
 @media (max-width: 759px) {
   .lib-sheet { touch-action: pan-y; }
@@ -342,8 +345,7 @@ kbd { font: 11px/1 var(--font-ui); color: var(--ink-3); border: 1px solid var(--
   .lib-sheet .grab::before { content: ''; display: block; width: 40px; height: 5px; margin: 0 auto; border-radius: 3px; background: var(--line-2); }
   .lib-sheet .sheet-head { touch-action: none; }
   .series-sheet .sheet-head { position: sticky; top: 23px; z-index: 2; margin: 0 -20px 6px; padding: 4px 20px 12px; background: var(--surface); box-shadow: 0 1px 0 var(--line); }
-  .series-sheet .series-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 16px; padding-top: 12px; }
-  .series-sheet .book .meta .t { font-size: 13px; }
+  .series-sheet .series-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 36px 24px; padding-top: 16px; }
 }
 .info-top { display: grid; grid-template-columns: 104px 1fr; gap: 18px; align-items: start; }
 .info-cover .cover { box-shadow: var(--shadow-2); }
