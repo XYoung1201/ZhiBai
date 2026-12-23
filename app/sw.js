@@ -10,7 +10,7 @@ const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'icons/icon.svg',
   'js/main.js', 'js/util.js', 'js/db.js', 'js/cache.js', 'js/plain.js', 'js/remotetext.js', 'js/store.js', 'js/library.js', 'js/reader.js', 'js/pager.js', 'js/flow.js',
   'js/pdfdoc.js', 'js/annot.js', 'js/reflow.js', 'js/formats.js', 'js/markdown.js', 'js/mdcopy.js', 'js/opener.js', 'js/theme.js',
-  'js/md5.js', 'js/summary.js', 'js/clipboard.js', 'js/layout.js', 'js/ctxmenu.js', 'js/htmldoc.js',
+  'js/md5.js', 'js/summary.js', 'js/clipboard.js', 'js/layout.js', 'js/ctxmenu.js', 'js/htmldoc.js', 'js/webshot.js',
   'vendor/purify.es.mjs', 'vendor/temml/Temml-Local.css', 'fonts/serif/serif.css', 'fonts/wenkai/wenkai.css',
 ];
 // 大文件（PDF 渲染库约 1.7 MB）不在安装时抢带宽：首次用到或页面空闲时再取，取过即缓存

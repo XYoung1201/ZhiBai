@@ -7,6 +7,7 @@ import { fromClipboard, fromDataTransfer, textToFile, htmlToFile } from './clipb
 import { toggleNight, downloadBook, bookLink } from './reader.js';
 import { openMenu, nativeWanted, fromTouch } from './ctxmenu.js';
 import { THEMES, effectiveTheme } from './theme.js';
+import { fetchBook } from './cache.js';
 
 const coll = new Intl.Collator('zh-Hans-CN', { numeric: true });
 const PALETTE = [['#3F5566', '#E9E4D8'], ['#8A5136', '#F2E6D6'], ['#3D6A63', '#E6EFEA'], ['#6E5A73', '#EEE6EE'], ['#A48B4F', '#FAF3E2'], ['#56664E', '#ECF0E4'], ['#2F2E2C', '#E8E4DA'], ['#7F3540', '#F4E5E4'], ['#4E6A86', '#E6EDF3'], ['#8C7A5B', '#F5EFE3']];
@@ -77,6 +78,7 @@ export class Library {
     requestAnimationFrame(() => this.#moveInk(false));
     this.ui.foot.textContent = total ? `${total} 本书` + (store.authed ? ' · 云端书库已连接' : store.books.size ? ' · 仅本机' : '') : '';
     this.#renderAccount();
+    this.#shootSoon();
   }
 
   #renderGreeting() {
@@ -102,13 +104,13 @@ export class Library {
         h('h2', null, b.title),
         b.author ? h('p', { class: 'by' }, b.author) : null,
         h('div', { class: 'hero-prog' }, h('div', { class: 'hbar' }, h('i', { style: { width: (st.pct * 100).toFixed(1) + '%' } })), h('span', null, pct(st.pct))),
-        h('p', { class: 'where' }, [st.label, relTime(st.t)].filter(Boolean).join(' · ')),
+        h('p', { class: 'where' }, [FORMAT_NAME[b.format], st.label, relTime(st.t)].filter(Boolean).join(' · ')),
         h('button', { class: 'btn', html: icon('play') + '<span>继续</span>', onclick: e => { e.stopPropagation(); this.onOpen(b, $('.cover', main)); } })));
     main.addEventListener('click', () => this.onOpen(b, $('.cover', main)));
     main.addEventListener('keydown', e => e.key === 'Enter' && this.onOpen(b, $('.cover', main)));
     main.addEventListener('contextmenu', e => this.#heroMenu(b, e, main));
     const mini = rest.slice(0, 6).map(x => {
-      const el = h('button', { class: 'hero-mini', title: x.title }, this.cover(x, 'sm'), h('span', { class: 't' }, x.title), h('span', { class: 'p' }, pct(this.#prog(x))));
+      const el = h('button', { class: 'hero-mini', title: x.title }, this.cover(x, 'sm'), h('span', { class: 't' }, x.title), h('span', { class: 'p' }, [FORMAT_NAME[x.format], pct(this.#prog(x))].filter(Boolean).join(' · ')));
       el.onclick = () => this.onOpen(x, $('.cover', el));
       el.addEventListener('contextmenu', e => this.#heroMenu(x, e, el));
       return el;
@@ -135,24 +137,55 @@ export class Library {
   #card(it) {
     const isSeries = it.type === 'series';
     const b = isSeries ? it.books[0] : it.book;
-    const p = this.#progOf(it), done = !isSeries && this.#finished(b);
+    const done = !isSeries && this.#finished(b);
     const coverWrap = h('div', { class: 'cover-wrap' + (isSeries ? ' stack' : '') });
     if (isSeries) {
       it.books.slice(0, 3).reverse().forEach((x, i, arr) => { const c = this.cover(x); c.style.setProperty('--k', arr.length - 1 - i); coverWrap.append(c); });
       coverWrap.append(h('span', { class: 'vols' }, `${it.books.length} 卷`));
     } else coverWrap.append(this.cover(b));
-    if (p > 0 && !done) coverWrap.append(h('div', { class: 'prog', style: { '--p': p } }));
     if (done) coverWrap.append(h('span', { class: 'done', html: icon('check') }));
     if (!isSeries && b.local && !b.cloud) coverWrap.append(h('span', { class: 'badge-local', title: '仅在本机', html: icon('device') }));
     const el = h('article', { class: 'book' + (isSeries ? ' series' : ''), tabindex: 0, dataset: { key: it.key }, role: 'button', 'aria-label': it.title },
       coverWrap,
-      h('div', { class: 'meta' }, h('h3', { class: 't' }, it.title), h('p', { class: 'a' }, isSeries ? `${it.author || ''}${it.author ? ' · ' : ''}${it.books.length} 卷` : [it.author, p > 0 && !done ? pct(p) : ''].filter(Boolean).join(' · ') || FORMAT_NAME[b.format] || '')));
+      h('div', { class: 'meta' }, h('h3', { class: 't' }, it.title), h('p', { class: 'a' }, isSeries ? [it.author, `${it.books.length} 卷`].filter(Boolean).join(' · ') : it.author || ''),
+        this.#status(isSeries ? it.books : [b])));
     const open = () => isSeries ? this.#openSeries(it, el) : this.onOpen(b, $('.cover', el));
     el.addEventListener('click', open);
     el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
     this.#dragWire(el, () => isSeries ? this.#openSeries(it, el) : this.showInfo(b), e => this.#itemMenu(this.cards.get(it.key)?.it || it, e, el));
     if (!isTouch) tilt(el);
     return el;
+  }
+
+  // 封面下的一行标注：文件类型、进度条、读到百分之几（没翻开过的写「未读」）
+  #status(books) {
+    const fmt = [...new Set(books.map(b => FORMAT_NAME[b.format] || String(b.format || '').toUpperCase()))].filter(Boolean).join(' / ');
+    const done = books.every(b => this.#finished(b));
+    const p = done ? 1 : books.reduce((a, b) => a + (this.#finished(b) ? 1 : this.#prog(b)), 0) / books.length;
+    const text = done ? '已读完' : p > 0 ? pct(p) : '未读';
+    return h('div', { class: 'b-state' + (done ? ' is-done' : p > 0 ? '' : ' is-new') },
+      fmt ? h('span', { class: 'b-fmt' }, fmt) : null,
+      h('span', { class: 'b-bar', 'aria-hidden': 'true' }, h('i', { style: { width: (p * 100).toFixed(1) + '%' } })),
+      h('span', { class: 'b-pc' }, text));
+  }
+
+  // 还没有封面的 HTML 长文：书架闲下来时逐本截取开头一屏当封面。云端书截一次就传上去，其他设备直接用
+  #shot = { tried: new Set(), busy: false, timer: 0 };
+  #shootSoon() { clearTimeout(this.#shot.timer); this.#shot.timer = setTimeout(() => this.#shoot(), 900); }
+  async #shoot() {
+    const s = this.#shot;
+    const idle = () => !document.hidden && !this.drag && !document.documentElement.classList.contains('reading');
+    if (s.busy || !idle()) return; // 合上书回到书架会重新渲染，那时再接着截
+    const b = this.#books().find(x => x.format === 'html' && !x.localCover && !(x.cover && x.cloud) && !s.tried.has(x.id) && (x.local || store.authed));
+    if (!b) return;
+    s.busy = true; s.tried.add(b.id);
+    try {
+      const blob = (b.local && await store.localFile(b.id)) || await fetchBook(b, api.fileUrl(b.id), {});
+      const [{ htmlCover }, { decodeText }] = await Promise.all([import('./webshot.js'), import('./plain.js')]);
+      if (blob && idle()) { await store.saveCover(b.id, await htmlCover(decodeText(await blob.arrayBuffer()))); store.emit('books'); }
+      else s.tried.delete(b.id);
+    } catch (e) { console.warn('网页封面', b.title, e); }
+    s.busy = false; this.#shootSoon();
   }
 
   cover(b, size = '') {
@@ -543,11 +576,10 @@ export class Library {
   #openSeries(it, from) {
     const grid = h('div', { class: 'shelf series-grid' });
     for (const b of it.books) {
-      const p = this.#prog(b), done = this.#finished(b);
+      const done = this.#finished(b);
       const wrap = h('div', { class: 'cover-wrap' }, this.cover(b));
-      if (p > 0 && !done) wrap.append(h('div', { class: 'prog', style: { '--p': p } }));
       if (done) wrap.append(h('span', { class: 'done', html: icon('check') }));
-      const card = h('article', { class: 'book', tabindex: 0 }, wrap, h('div', { class: 'meta' }, h('h3', { class: 't' }, b.title.replace(it.title, '').replace(/^\s*[·:：-]\s*/, '') || b.title), h('p', { class: 'a' }, [FORMAT_NAME[b.format], b.pages ? b.pages + ' 页' : '', p > 0 && !done ? pct(p) : ''].filter(Boolean).join(' · '))));
+      const card = h('article', { class: 'book', tabindex: 0 }, wrap, h('div', { class: 'meta' }, h('h3', { class: 't' }, b.title.replace(it.title, '').replace(/^\s*[·:：-]\s*/, '') || b.title), h('p', { class: 'a' }, b.pages ? b.pages + ' 页' : ''), this.#status([b])));
       card.onclick = () => { this.closeSheet(); this.onOpen(b, $('.cover', card)); };
       card.addEventListener('contextmenu', e => { // 鼠标右键：这一卷的菜单（先于下面长按的处理）
         if (e.shiftKey || fromTouch(e)) return;
