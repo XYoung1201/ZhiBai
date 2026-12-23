@@ -1,6 +1,7 @@
 // 从粘贴板导入：复制的文件或二进制（PDF、EPUB、MOBI…）按原格式导入；纯文本当作 Markdown 成书。
 // 纯函数（sniffExt / extForMime / titleFromText / textToFile）不碰 DOM，便于在 Node 里测试。
 import { formatOf } from './formats.js';
+import { htmlMeta } from './htmldoc.js';
 
 const MIME_EXT = {
   'application/pdf': 'pdf',
@@ -62,8 +63,15 @@ export function titleFromText(text, now = new Date()) {
 }
 const safeName = s => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').slice(0, 120) || '粘贴';
 
-// 纯文本 → .md 文件
+// 网页源码 → .html 文件；书名取 <title>，没有则取首行文字
+export const isHtmlSource = text => sniffExt(new TextEncoder().encode(String(text).slice(0, 4000).replace(/^(?:\s|<!--[\s\S]*?-->)+/, ''))) === 'html';
+export function htmlToFile(html, now = new Date()) {
+  const body = html.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style|head)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<[^>]+>/g, '\n');
+  return new File([html], safeName(htmlMeta(html).title || titleFromText(body, now)) + '.html', { type: 'text/html', lastModified: now.getTime() });
+}
+// 纯文本 → .md 文件；贴进来的是整份网页源码时 → .html
 export function textToFile(text, now = new Date()) {
+  if (isHtmlSource(text)) return htmlToFile(text, now);
   return new File([text], safeName(titleFromText(text, now)) + '.md', { type: 'text/markdown', lastModified: now.getTime() });
 }
 
@@ -91,7 +99,7 @@ export async function fromDataTransfer(dt) {
     if (text && text.trim()) out.push(textToFile(text));
     else {
       const html = dt.getData('text/html');
-      if (html && html.trim()) out.push(new File([html], safeName(titleFromText(html.replace(/<[^>]+>/g, ' '))) + '.html', { type: 'text/html' }));
+      if (html && html.trim()) out.push(htmlToFile(html));
     }
   }
   return { files: out, ...bad };
@@ -122,7 +130,7 @@ export async function fromClipboard() {
   }
   if (!files.length) {
     if (text.trim()) files.push(textToFile(text));
-    else if (html.trim()) files.push(new File([html], safeName(titleFromText(html.replace(/<[^>]+>/g, ' '))) + '.html', { type: 'text/html' }));
+    else if (html.trim()) files.push(htmlToFile(html));
   }
   return { files, ...bad };
 }

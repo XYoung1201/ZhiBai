@@ -3,7 +3,7 @@ import { h, $, $$, icon, clamp, debounce, toast, fmtSize, fmtDuration, pct, relT
 import { store, api } from './store.js';
 import { ACCEPT, formatOf, peekMeta, metaFromName } from './formats.js';
 import { md5Blob } from './md5.js';
-import { fromClipboard, fromDataTransfer, textToFile } from './clipboard.js';
+import { fromClipboard, fromDataTransfer, textToFile, htmlToFile } from './clipboard.js';
 import { toggleNight, downloadBook, bookLink } from './reader.js';
 import { openMenu, nativeWanted, fromTouch } from './ctxmenu.js';
 import { THEMES, effectiveTheme } from './theme.js';
@@ -525,6 +525,7 @@ export class Library {
     const mac = /Mac|iP/.test(navigator.platform);
     openMenu([
       { icon: 'file', label: '导入书籍文件…', run: () => pickFiles({ accept: ACCEPT }).then(f => this.import(f)) },
+      { icon: 'page', label: '上传 HTML 长文…', run: () => this.#htmlSheet() },
       { icon: 'folder', label: '导入整个文件夹…', run: () => pickFiles({ directory: true }).then(f => this.import(f)) },
       { icon: 'paste', label: '从粘贴板导入', kbd: mac ? '⌘V' : 'Ctrl+V', run: () => this.pasteImport() },
       '-',
@@ -752,6 +753,7 @@ export class Library {
           const m = it.meta = await peekMeta(it.file);
           if (m.title && !it.touched.title) { it.title = m.title; it.titleEl.value = m.title; }
           if (m.author && !it.touched.author) { it.author = m.author; it.authorEl.value = m.author; }
+          if (m.summary && !it.touched.summary) { it.summary = m.summary; it.sumEl.value = m.summary; }
         } catch {}
       }
     })();
@@ -827,8 +829,20 @@ export class Library {
     }
     toast(images ? '粘贴板里是图片，不是书籍文件' : other ? '粘贴板里的内容不是可识别的书籍格式' : '粘贴板是空的');
   }
+  // HTML 长文的统一入口：选一个或多个网页文件，或直接贴网页源码；之后和其他书走同一套整理、上传、去重
+  #htmlSheet() {
+    const ta = h('textarea', { class: 'paste-input', placeholder: '或者把网页源码贴在这里（<!doctype html> …）', rows: 6, spellcheck: 'false', 'aria-label': '网页源码' });
+    const go = h('button', { class: 'btn ghost wide', disabled: true, onclick: () => { const t = ta.value; this.closeSheet(); this.import([htmlToFile(t)]); } }, '用这段源码成书');
+    ta.addEventListener('input', () => { go.disabled = !ta.value.trim(); });
+    const pick = () => pickFiles({ accept: '.html,.htm,.xhtml,text/html' }).then(f => { if (f.length) { this.closeSheet(); this.import(f); } });
+    this.openSheet(h('div', { class: 'login paste' },
+      h('div', { class: 'login-mark', html: icon('page') }), h('h3', null, '上传 HTML 长文'),
+      h('p', { class: 'sub' }, '和其他书一样上架、分类、记进度。自带样式、图表和交互的网页，打开时按原样展示。'),
+      h('button', { class: 'btn wide', html: icon('file') + '<span>选择 HTML 文件（可多选）</span>', onclick: pick }),
+      ta, go), 'narrow');
+  }
   #pasteSheet() {
-    const ta = h('textarea', { class: 'paste-input', placeholder: '在这里粘贴（Ctrl+V / ⌘V，手机上长按选「粘贴」）\n\n· 复制的 PDF、EPUB、MOBI 等文件会按原格式导入\n· 文字会按 Markdown 导入，可带 $公式$', rows: 8 });
+    const ta = h('textarea', { class: 'paste-input', placeholder: '在这里粘贴（Ctrl+V / ⌘V，手机上长按选「粘贴」）\n\n· 复制的 PDF、EPUB、MOBI 等文件会按原格式导入\n· 文字会按 Markdown 导入，可带 $公式$；网页源码按 HTML 导入', rows: 8 });
     const go = () => { const t = ta.value; if (!t.trim()) { ta.focus(); return; } this.closeSheet(); this.import([textToFile(t)]); };
     ta.addEventListener('paste', e => {
       const dt = e.clipboardData;
@@ -840,7 +854,7 @@ export class Library {
     this.openSheet(h('div', { class: 'login paste' },
       h('div', { class: 'login-mark', html: icon('paste') }), h('h3', null, '从粘贴板导入'),
       h('p', { class: 'sub' }, '浏览器没有允许直接读取粘贴板，请把内容粘贴到下面。'),
-      ta, h('button', { class: 'btn wide', onclick: go }, '按 Markdown 导入')), 'narrow');
+      ta, h('button', { class: 'btn wide', onclick: go }, '导入')), 'narrow');
     setTimeout(() => ta.focus(), 120);
   }
   #tray(text) {
@@ -852,6 +866,7 @@ export class Library {
     const up = store.authed;
     const menu = this.#menu(anchor, [
       ['file', '选择书籍文件', () => pickFiles({ accept: ACCEPT }).then(f => this.import(f))],
+      ['page', '上传 HTML 长文', () => this.#htmlSheet()],
       ['folder', '导入整个文件夹', () => pickFiles({ directory: true }).then(f => this.import(f))],
       ['paste', '从粘贴板导入', () => this.pasteImport()],
       up ? ['cloud', localStorage.getItem('zb-upload') !== '0' ? '导入时存入云端 ✓' : '导入时存入云端', () => { localStorage.setItem('zb-upload', localStorage.getItem('zb-upload') === '0' ? '1' : '0'); toast(localStorage.getItem('zb-upload') === '0' ? '之后导入的书只存在本机' : '之后导入的书会存入云端，多端可读'); }] : null,

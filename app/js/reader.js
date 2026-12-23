@@ -4,7 +4,8 @@ import { store, api } from './store.js';
 import { Pager } from './pager.js';
 import { FlowDoc, FlowScroll } from './flow.js';
 import { PdfDoc, PdfScroll } from './pdfdoc.js';
-import { openFlowBook } from './formats.js';
+import { openFlowBook, decodeText } from './formats.js';
+import { HtmlDoc, HtmlView, isRichPage } from './htmldoc.js';
 import { pdfToBook } from './reflow.js';
 import { selectionQuads, mergeImported, exportPdf, tidy } from './annot.js';
 import { applyTheme, effectiveTheme, THEMES } from './theme.js';
@@ -35,7 +36,7 @@ export class Reader {
   // 「方式」与「字号」可设为自动：按设备类型、浏览器与窗口大小决定，窗口一变就重新判断
   #env() { return { width: innerWidth, height: innerHeight, touch: isTouch, ua: navigator.userAgent, kind: this.doc?.kind }; }
   #auto() { return autoMode(this.#env()); }
-  #isScroll() { const m = store.settings.mode; return m === 'scroll' || (m !== 'paged' && this.#auto().mode === 'scroll'); }
+  #isScroll() { if (this.doc?.kind === 'html') return true; const m = store.settings.mode; return m === 'scroll' || (m !== 'paged' && this.#auto().mode === 'scroll'); }
   #fontSize() { const s = store.settings; return s.fontAuto ? autoFontSize(this.#env()) : s.fontSize; }
   #eff() {
     const s = store.settings;
@@ -72,6 +73,8 @@ export class Reader {
       this.toc = doc.kind === 'pdf' ? await doc.toc() : doc.book.toc;
       let saved = store.state(book.id).progress?.pos;
       if (doc.book?.reflow && saved && saved.s == null && saved.page != null) saved = await doc.book.anchorOfPage(doc, saved.page);
+      // 同一篇长文在「网页」与「重排」之间切换过：两种位置记法不同，按进度换算
+      if (book.format === 'html' && saved && !!saved.web !== (doc.kind === 'html')) { this.#layoutDoc(); saved = await doc.anchorOfProgress(store.state(book.id).progress?.pct || 0); }
       await this.#mountView(saved);
       if (token !== this.token) return;
       this.root.classList.remove('loading');
@@ -81,6 +84,7 @@ export class Reader {
       if (doc.kind === 'pdf' && cropOn()) doc.computeCrop(this.anchor?.page).then(() => { if (this.doc === doc && doc.crop && !this.#isScroll()) this.#mountView(this.anchor); });
       if (doc.kind === 'flow') setTimeout(() => doc.ensureSizes().then(() => this.doc === doc && this.#updateUI()), 300);
       this.#hint();
+      if (doc.kind === 'html') this.#chrome(true); // 网页铺满全屏，先让人看见工具栏在哪；一滚动就收起
     } catch (e) {
       if (token !== this.token || e.name === 'AbortError') return;
       console.error(e);
@@ -157,6 +161,11 @@ export class Reader {
     if (signal?.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' });
     this.#loadStatus('正在排版');
     await sleep(0); // 让文字先画出来，再开始解析
+    // HTML 长文：自带样式、脚本、图形的网页按原样展示；纯文字的片段，或读者选了「重排」时，走流式排版
+    if (fmt === 'html') {
+      const html = decodeText(await blob.arrayBuffer()), reflow = store.pref(book.id).reflow ?? !isRichPage(html);
+      if (!reflow) return new HtmlDoc(html, { title: book.title, author: book.author });
+    }
     const fb = await openFlowBook(blob, { name: book.name || book.path || ('book.' + fmt), format: fmt, title: book.title, author: book.author });
     if (!book.cover && !book.localCover) fb.getCover?.().then(c => c && store.saveCover(book.id, c).then(() => store.emit('books')));
     return new FlowDoc(fb, this.stage);
@@ -191,6 +200,20 @@ export class Reader {
         this.view = new Pager(this.stage, doc, { effect: s.turn, onChange: pos => this.#onPos({ page: doc.pageOf(pos) }, pos), onTap, onEdge: d => this.#onEdge(d) });
         await this.view.open(doc.posOf(page));
       }
+    } else if (doc.kind === 'html') {
+      this.lastSize = this.stage.clientWidth + 'x' + this.stage.clientHeight;
+      this.view = new HtmlView(doc, this.stage, {
+        onChange: a => { if (this.view?.doc === doc) this.#onPos(a); },
+        onToc: toc => { this.toc = toc; if (this.sheet === 'toc') this.#renderTocPanel(); },
+        onLive: moved => { this.lastActive = Date.now(); if (this.autoT) this.#stopAuto(); if (moved && !this.sheet) this.#chrome(false); },
+        onTap: () => this.#onTap(0),
+        onKey: (key, mod) => this.#key({ key, ctrlKey: mod, target: this.root, preventDefault() {} }),
+        onJump: a => this.#offerReturn(a),
+        onLink: (href, raw) => /^(https?:|mailto:)/i.test(raw) || raw.startsWith('//') ? this.#openExternal(raw.startsWith('//') ? 'https:' + raw : href) : toast('这个链接指向原网站里的其他文件，书里没有收录'),
+        onNote: (id, rc) => { const n = this.notes.find(x => x.id === id); if (n) this.#showNoteFor(n, rc); },
+        onSelect: (sel, rc) => { if (this.editing) return; if (!sel) { this.ui.selPop.classList.remove('show'); return; } this.sel = sel; this.#showSelPop(null, rc); },
+      });
+      await this.view.open(anchor);
     } else {
       const a = anchor && anchor.s != null ? anchor : { s: 0, o: 0 };
       if (scroll) {
@@ -228,7 +251,7 @@ export class Reader {
     this.#stopAuto(true); this.#stopTts(true);
     this.#endSession();
     this.#saveNow();
-    this.#closeSheets(); this.#hideSel(); this.ui.notePop.classList.remove('show'); this.#closeEditor(null);
+    this.#closeSheets(); this.#hideSel(); this.ui.notePop.classList.remove('show'); this.ui.ret.classList.remove('show'); this.#closeEditor(null);
     this.annScan?.abort();
     this.view?.destroy(); this.view = null;
     this.doc?.destroy?.(); this.doc = null;
@@ -283,6 +306,7 @@ export class Reader {
   async go(anchor, { remember = true } = {}) {
     if (!this.view || !anchor) return;
     if (remember && this.anchor) this.#offerReturn(this.anchor);
+    if (this.doc.kind === 'flow' && anchor.web) anchor = await this.doc.anchorOfProgress(anchor.y || 0);
     if (this.doc.book?.reflow && anchor.s == null && anchor.page != null) anchor = await this.doc.book.anchorOfPage(this.doc, anchor.page);
     if (this.doc.kind === 'pdf') {
       if (anchor.page == null) return;
@@ -296,7 +320,7 @@ export class Reader {
   #offerReturn(from) {
     const pill = this.ui.ret;
     this.returnTo = from;
-    const label = this.doc.kind === 'pdf' ? `第 ${from.page + 1} 页` : this.doc.sectionTitle(from.s);
+    const label = this.doc.kind === 'html' ? this.doc.titleAt(from.y || 0) : this.doc.kind === 'pdf' ? `第 ${from.page + 1} 页` : this.doc.sectionTitle(from.s);
     pill.innerHTML = `${icon('undo')}<span>回到 ${esc(label.slice(0, 18))}</span>`;
     pill.classList.add('show');
     clearTimeout(this.retT); this.retT = setTimeout(() => pill.classList.remove('show'), 7000);
@@ -343,7 +367,7 @@ export class Reader {
 
   async #onLink(a, e) {
     const href = a.getAttribute('href') || '';
-    if (/^(https?:|mailto:)/i.test(href)) { if (confirm('在新标签页打开外部链接？\n' + href)) window.open(href, '_blank', 'noopener'); return; }
+    if (/^(https?:|mailto:)/i.test(href)) { this.#openExternal(href); return; }
     if (this.doc.kind !== 'flow') return;
     const from = +(a.closest('.flow-content')?.dataset.s ?? this.anchor?.s ?? 0);
     const r = await this.doc.book.resolveLink(href, from);
@@ -357,6 +381,7 @@ export class Reader {
     if (isNote && target.text && target.text.length < 900) { this.#notePop(a, target.text, () => this.go({ s: target.s, o: target.offset })); return; }
     this.go({ s: target.s, o: target.offset || 0 });
   }
+  #openExternal(href) { if (confirm('在新标签页打开外部链接？\n' + href)) window.open(href, '_blank', 'noopener'); }
   #notePop(anchorEl, text, onJump) {
     const pop = this.ui.notePop;
     pop.replaceChildren(h('div', { class: 'np-text' }, text), onJump ? h('button', { class: 'np-jump', onclick: () => { pop.classList.remove('show'); onJump(); } }, '跳到原处') : null);
@@ -512,7 +537,7 @@ export class Reader {
     this.sel = { pdf: true, page, quads, text: tidy(sel.toString()).slice(0, 2000) };
     this.#showSelPop(range);
   }
-  #showSelPop(range) {
+  #showSelPop(range, rect) {
     const pop = this.ui.selPop;
     pop.replaceChildren(
       ...COLORS.map(([c, name]) => h('button', { class: 'sw c-' + c, title: name, 'aria-label': '划线：' + name, onclick: () => this.#addNote(c) })),
@@ -521,17 +546,18 @@ export class Reader {
       h('button', { class: 'pb', html: icon('copy') + '<span>复制</span>', onclick: () => { copyText(this.sel.md || this.sel.text); toast('已复制'); this.#hideSel(true); } }),
       h('button', { class: 'pb', html: icon('search') + '<span>搜索</span>', onclick: () => { const q = this.sel.text.slice(0, 30); this.#hideSel(true); this.#openSearch(q); } }),
     );
-    const rects = range.getClientRects(); const rc = rects[0] || range.getBoundingClientRect();
+    const rc = rect || range.getClientRects()[0] || range.getBoundingClientRect();
     this.#placePop(pop, rc);
     pop.classList.add('show');
   }
-  #hideSel(clear) { this.ui.selPop.classList.remove('show'); if (clear) getSelection()?.removeAllRanges(); }
+  #hideSel(clear) { this.ui.selPop.classList.remove('show'); if (clear) { getSelection()?.removeAllRanges(); this.view?.clearSel?.(); } }
   async #addNote(color, withNote) {
     const sl = this.sel; if (!sl) return;
     let n;
     if (sl.pdf) n = { id: uid(), kind: 'pdf', type: 'Highlight', page: sl.page, quads: sl.quads, color, text: sl.text, note: '', label: `第 ${sl.page + 1} 页`, t: Date.now() };
     else {
       n = { id: uid(), s: sl.s, a: sl.a, b: sl.b, color, text: sl.text, note: '', label: this.doc.sectionTitle(sl.s), t: Date.now() };
+      if (sl.web) Object.assign(n, { web: true, y: sl.y });
       if (this.doc.book?.reflow) n.page = this.doc.book.pageAt(this.doc, { s: sl.s, o: sl.a });
     }
     this.#hideSel(true);
@@ -540,7 +566,7 @@ export class Reader {
       if (!r) return;
       Object.assign(n, r);
     }
-    const overlaps = x => !x.del && (sl.pdf ? x.kind === 'pdf' && !x.aid && x.page === n.page && overlapQuads(x.quads, n.quads) : x.s === n.s && x.a < n.b && x.b > n.a);
+    const overlaps = x => !x.del && (sl.pdf ? x.kind === 'pdf' && !x.aid && x.page === n.page && overlapQuads(x.quads, n.quads) : !!x.web === !!n.web && x.s === n.s && x.a < n.b && x.b > n.a);
     this.notes = [...this.notes.filter(x => !overlaps(x)), n];
     this.#persistNotes();
   }
@@ -667,9 +693,13 @@ export class Reader {
       if (!t?.pages) return null;
       const inc = this.doc.L.cols || 1;
       const lo = this.doc.offsetOfPage(t, this.pos.p), hi = this.pos.p + inc >= t.pages ? Infinity : this.doc.offsetOfPage(t, this.pos.p + inc);
-      return this.#marks().find(m => m.pos.s === a.s && m.pos.o >= lo && m.pos.o < hi);
+      return this.#marks().find(m => !m.pos.web && m.pos.s === a.s && m.pos.o >= lo && m.pos.o < hi);
     }
-    return this.#marks().find(m => m.pos.s === a.s && Math.abs(m.pos.o - a.o) < 200);
+    if (this.doc.kind === 'html') { // 一屏之内算同一处
+      const { view = 0, max = 0 } = this.view?.pos || {}, near = max ? view / max / 2 : 1;
+      return this.#marks().find(m => m.pos.web && Math.abs(m.pos.y - a.y) < near);
+    }
+    return this.#marks().find(m => !m.pos.web && m.pos.s === a.s && Math.abs(m.pos.o - a.o) < 200);
   }
   #updateMark() {
     const m = !!this.#isMarkedHere();
@@ -684,6 +714,7 @@ export class Reader {
     else {
       let snippet = '';
       if (this.doc.kind === 'flow') { const t = await this.doc.tpl(this.anchor.s); snippet = textAt(t, this.anchor.o, 60); }
+      if (this.doc.kind === 'html') snippet = await this.doc.snippet();
       items = [...items, { id: uid(), pos: this.anchor, pct: this.#progress(), label: this.#label(), text: snippet, t: Date.now() }];
       this.root.classList.add('mark-drop'); setTimeout(() => this.root.classList.remove('mark-drop'), 600);
     }
@@ -731,7 +762,7 @@ export class Reader {
     } else if (this.#tab === 'marks') {
       const marks = [...this.#marks()].sort((a, b) => a.pct - b.pct);
       body.replaceChildren(marks.length ? h('ul', { class: 'mark-list' }, marks.map(m => h('li', null,
-        h('button', { class: 'mk', onclick: () => { this.#closeSheets(); this.go(m.pos); } },
+        h('button', { class: 'mk', onclick: () => { this.#closeSheets(); this.go(m.pos.web || this.doc.kind !== 'html' ? m.pos : { web: true, s: 0, y: m.pct }); } },
           h('span', { class: 'mk-l' }, m.label || ''), m.text ? h('span', { class: 'mk-t' }, m.text) : null, h('span', { class: 'mk-m' }, `${pct(m.pct)} · ${relTime(m.t)}`)),
         h('button', { class: 'ib sm', 'aria-label': '删除书签', html: icon('close'), onclick: () => { store.setMarks(this.book.id, this.#marks().filter(x => x.id !== m.id)); this.#renderTocPanel(); this.#updateMark(); } })))) : h('div', { class: 'empty-note' }, '还没有书签。读到想回来的地方，点右上角的书签即可。'));
     } else {
@@ -742,7 +773,7 @@ export class Reader {
         notes.length ? h('button', { class: 'link-btn', html: icon('file') + `<span>${this.doc?.book?.assets?.size ? '导出笔记（zip）' : '导出 Markdown'}</span>`, onclick: () => this.#exportNotes() }) : null,
         zipBook ? h('button', { class: 'link-btn', html: icon('upload') + '<span>下载原书（zip）</span>', onclick: () => this.#downloadZipBook() }) : null,
         pdfNotes ? h('button', { class: 'link-btn', html: icon('upload') + '<span>下载含笔记的 PDF</span>', onclick: () => this.#downloadPdf() }) : null) : null;
-      const target = n => n.kind === 'pdf' || this.doc.kind === 'pdf' ? (n.page != null ? { page: n.page } : null) : n.s != null ? { s: n.s, o: n.a } : n.page != null ? { page: n.page } : null;
+      const target = n => this.doc.kind === 'html' ? { web: true, s: 0, text: n.text, hint: n.web ? n.a : null, y: n.y } : n.web ? { web: true, s: 0, y: n.y } : n.kind === 'pdf' || this.doc.kind === 'pdf' ? (n.page != null ? { page: n.page } : null) : n.s != null ? { s: n.s, o: n.a } : n.page != null ? { page: n.page } : null;
       body.replaceChildren(notes.length ? h('ul', { class: 'note-list' }, notes.map(n => h('li', { class: 'c-' + (n.color || 'y') + (n.src === 'pdf' ? ' from-pdf' : '') },
         h('button', { class: 'nl-go', disabled: !target(n), onclick: () => { this.#closeSheets(); this.go(target(n)); } },
           n.text ? h('blockquote', null, n.text) : null, n.note ? h('p', null, n.note) : null,
@@ -793,7 +824,7 @@ export class Reader {
     for (const n of this.#sortedNotes()) {
       if (n.label !== last) { lines.push(`\n## ${n.label}\n`); last = n.label; }
       let quote = n.text || '';
-      if (flow && n.s != null) {
+      if (flow && n.s != null && !n.web) {
         try { const c = await this.doc.contextOf(n); const md = c && fragmentToMarkdown(c.el, { images }); if (md) quote = md + (c.more ? ' …' : ''); } catch (e) { console.warn(e); }
       }
       if (quote) lines.push(quote.split('\n').map(l => l ? `> ${l}` : '>').join('\n') + '\n');
@@ -826,7 +857,14 @@ export class Reader {
         h('button', { class: reflow === v ? 'on' : '', role: 'radio', 'aria-checked': reflow === v, disabled: v && textual === false, html: icon(ic) + `<span>${label}</span>`, onclick: () => this.#setReflow(v) })));
       body.push(row('版面', mode, h('p', { class: 'row-note' }, reflow ? '按文字重新排版，字号、行距、页边随你调；图表与公式请切回原版。' : textual === false ? '这是扫描版，没有文字可重排；可以裁去白边、加深字迹。' : textual ? '「重排」把页面文字重新排版，手机上读起来更舒服。' : '正在查看这份 PDF 是否带文字…')));
     }
-    if (!pdf) {
+    if (this.book?.format === 'html' && this.doc) {
+      const raw = this.doc.kind === 'html';
+      body.push(row('版面', h('div', { class: 'seg', role: 'radiogroup' }, [[false, '网页', 'page'], [true, '重排', 'text']].map(([v, label, ic]) =>
+        h('button', { class: raw !== v ? 'on' : '', role: 'radio', 'aria-checked': raw !== v, html: icon(ic) + `<span>${label}</span>`, onclick: () => this.#setReflow(v) }))),
+        h('p', { class: 'row-note' }, raw ? '按网页自己的版式、图形和交互展示。「重排」只取文字与图片（不含脚本生成的内容），字号、行距、翻页随你调。' : '按标题分章，重新排成书页。想看原来的版式和交互，请切回「网页」。')));
+    }
+    const web = this.doc?.kind === 'html';
+    if (!pdf && !web) {
       const fs = this.#fontSize();
       const size = h('input', { type: 'range', min: 14, max: 30, step: 1, value: fs, class: 'slider', oninput: e => { sizeVal.textContent = e.target.value; autoBtn.classList.remove('on'); this.#pendingSize(+e.target.value); } });
       const sizeVal = h('b', { class: 'val' }, fs);
@@ -841,7 +879,7 @@ export class Reader {
     }
     // 阅读方式：自动 / 左右翻页 / 上下滑动（单页连续，适合放大看 PDF）
     const scrollOn = this.#isScroll(), a = this.#auto();
-    body.push(row('方式', seg('mode', [['auto', '自动', 'layers'], ['paged', '左右翻页', 'pages'], ['scroll', '上下滑动', 'scroll']]),
+    if (!web) body.push(row('方式', seg('mode', [['auto', '自动', 'layers'], ['paged', '左右翻页', 'pages'], ['scroll', '上下滑动', 'scroll']]),
       s.mode === 'auto' ? h('p', { class: 'row-note' }, `现在是${a.mode === 'scroll' ? '上下滑动' : '左右翻页'}（${a.why}）。设备、浏览器或窗口大小变化时自动切换，字号设为自动时也一起调整。`) : null));
     if (!scrollOn) body.push(
       row('翻页', seg('turn', TURNS.filter(([v]) => v !== 'scroll').map(([v, l]) => [v, l]))),
@@ -868,13 +906,13 @@ export class Reader {
   }
   async #setReflow(on) {
     const book = this.book, doc = this.doc;
-    if (!doc || !!doc.book?.reflow === on) return;
+    if (!doc || (book.format === 'html' ? doc.kind !== 'html' : !!doc.book?.reflow) === on) return;
     store.setPref(book.id, { reflow: on });
     this.#closeSheets();
     this.#endSession(); this.#saveNow();
     const pdf = doc.kind === 'pdf' ? doc : doc.book.pdf;
     this.view?.destroy(); this.view = null;
-    if (doc.kind === 'flow') { doc.book.pdf = null; doc.destroy(); }
+    if (doc.kind !== 'pdf') { doc.book.pdf = null; doc.destroy(); }
     this.doc = null;
     await this.open(book, { pdf }).catch(() => {});
   }
@@ -895,7 +933,7 @@ export class Reader {
       tile('bookmark', marked ? '移除书签' : '加书签', async () => { await this.toggleMark(); this.#renderMorePanel(); }, { on: marked }),
       tile('search', '书内搜索', () => this.#openSearch()),
       tile('auto', this.autoT ? '停止自动翻页' : '自动翻页', () => { this.autoT ? this.#stopAuto() : this.#startAuto(); }, { on: !!this.autoT }),
-      tile('volume', this.tts ? '停止听书' : '听书', () => { this.tts ? this.#stopTts() : this.#startTts(); }, { on: !!this.tts, disabled: !canTts, title: canTts ? '' : 'PDF 原版不能朗读，可在排版里切到「重排」' }),
+      tile('volume', this.tts ? '停止听书' : '听书', () => { this.tts ? this.#stopTts() : this.#startTts(); }, { on: !!this.tts, disabled: !canTts, title: canTts ? '' : '原版页面不能朗读，可在排版里切到「重排」' }),
       tile('sun', s.keepAwake ? '常亮：开' : '常亮：关', () => { store.set({ keepAwake: !s.keepAwake }); this.#renderMorePanel(); }, { on: s.keepAwake }),
       tile('link', '复制链接', async () => { const ok = await copyText(bookLink(b)); toast(ok ? '已复制这本书的链接（需在同一书库打开）' : '复制失败'); }),
       tile('download', '下载原书', () => this.#downloadOriginal()),
@@ -940,7 +978,7 @@ export class Reader {
         if (await this.turn(1) === false) this.#stopAuto(true);
       }, 500);
     } else {
-      const el = this.view?.el; if (!el) return;
+      const el = this.view?.scroller || this.view?.el; if (!el) return;
       let last = performance.now(), acc = 0;
       const step = now => {
         if (!this.autoT) return;
@@ -1037,7 +1075,7 @@ export class Reader {
     list.replaceChildren();
     this.ui.searchInfo.textContent = '';
     if (!this.doc) return;
-    if (q.length < 1) { this.doc.kind === 'flow' && this.doc.setHits(null); return; }
+    if (q.length < 1) { this.doc.kind !== 'pdf' && this.doc.setHits(null); return; }
     const ac = this.searchAbort = new AbortController();
     let n = 0, lastTitle = null;
     const frag = [];
@@ -1054,6 +1092,7 @@ export class Reader {
   async #gotoHit(r, q) {
     if (isTouch) this.#closeSheets();
     if (this.doc.kind === 'pdf') { this.doc.setHit({ page: r.page, q }); await this.go({ page: r.page }); }
+    else if (this.doc.kind === 'html') await this.go({ web: true, s: 0, at: r.o, len: r.len });
     else { this.doc.setHits({ s: r.s, ranges: [[r.o, r.o + r.len]] }); await this.go({ s: r.s, o: r.o }); }
   }
 
@@ -1115,6 +1154,7 @@ export class Reader {
     } catch {}
   }
   #hint() {
+    if (this.doc.kind === 'html') return;
     if (localStorage.getItem('zb-hint')) return;
     localStorage.setItem('zb-hint', '1');
     setTimeout(() => toast(isTouch ? '轻点中间唤出菜单，左右轻点或滑动翻页' : '点按页面中部唤出菜单 · ← → 翻页 · T 目录 · / 搜索', { duration: 4200 }), 900);
@@ -1211,6 +1251,7 @@ export class Reader {
       this.thumbT = setTimeout(async () => { const c = await this.doc.thumb(p, 96); if (+this.ui.range.value / 1000 === f) t.replaceChildren(copy(c)); }, 90);
     } else {
       t.replaceChildren();
+      if (this.doc.kind === 'html') { $('b', b).textContent = pct(f); $('span', b).textContent = this.doc.titleAt(f); return; }
       const total = this.doc.sizes.reduce((a, b) => a + (b || 1), 0); let acc = 0, s = 0;
       for (; s < this.doc.n - 1; s++) { if (acc + (this.doc.sizes[s] || 1) >= f * total) break; acc += this.doc.sizes[s] || 1; }
       $('b', b).textContent = pct(f); $('span', b).textContent = this.doc.sectionTitle(s);
@@ -1223,6 +1264,10 @@ export class Reader {
       const target = dir > 0 ? toc.find(e => e.page > p) : [...toc].reverse().find(e => e.page < p - (this.view instanceof Pager && this.doc.L.cols === 2 ? 1 : 0));
       if (target) this.go({ page: target.page }); else this.go({ page: dir > 0 ? this.doc.n - 1 : 0 });
       return;
+    }
+    if (this.doc.kind === 'html') {
+      const i = clamp((this.anchor.h ?? -1) + dir, -1, (this.toc?.length || 0) - 1);
+      this.go(i < 0 ? { web: true, s: 0, y: 0 } : this.doc.anchorOfToc(this.toc[i])); return;
     }
     const s = clamp(this.anchor.s + dir, 0, this.doc.n - 1);
     if (dir < 0 && this.anchor.o > 200) return this.go({ s: this.anchor.s, o: 0 });
