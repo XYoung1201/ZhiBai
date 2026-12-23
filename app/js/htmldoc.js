@@ -204,6 +204,7 @@ function pageAgent() {
     const a = e.target.closest?.('a[href], area[href]');
     if (a && !e.defaultPrevented) {
       const href = (a.getAttribute('href') || '').trim();
+      if (a.hasAttribute('download') && /^(data|blob):/i.test(href)) return; // 页面自带的下载
       e.preventDefault();
       if (href.startsWith('#')) {
         let id = href.slice(1); try { id = decodeURIComponent(id); } catch {}
