@@ -295,6 +295,13 @@ export async function peekMeta(file) {
       b.destroy(); return r;
     } catch {}
   }
+  if (format === 'html') { // 书名取网页标题
+    try {
+      const { htmlMeta } = await import('./htmldoc.js');
+      const m = htmlMeta(decodeText(await file.arrayBuffer()));
+      return { format, title: m.title || base.title, author: m.author || base.author, summary: m.summary };
+    } catch {}
+  }
   if (format === 'pdf') { // 首页当封面
     let pdf;
     try {

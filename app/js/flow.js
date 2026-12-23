@@ -251,7 +251,8 @@ export class FlowDoc {
   }
 
   // ---------- 笔记 / 搜索 ----------
-  setNotes(notes) { this.notes = notes || []; for (const t of this.tpls.values()) if (t.el) this.#decorate(t); }
+  // 在「网页」版面里划的线（n.web）位置记法不同，不在这里画，只在笔记列表里列出
+  setNotes(notes) { this.notes = (notes || []).filter(n => !n.web); for (const t of this.tpls.values()) if (t.el) this.#decorate(t); }
   setHits(hits) { const old = this.hits?.s; this.hits = hits; for (const s of new Set([old, hits?.s])) if (s != null) this.refresh(s); }
   offsetIn(root, node, local) { // 选区端点 → 章内偏移（root 为某个克隆）
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let off = 0, n;
