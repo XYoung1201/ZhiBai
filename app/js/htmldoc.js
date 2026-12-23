@@ -41,12 +41,14 @@ export function htmlMeta(html) {
 }
 
 // ---------- 注入页面的脚本（以源码形式放进 iframe，不能引用本模块里的东西） ----------
-function pageAgent() {
-  const post = (type, data) => parent.postMessage({ zb: type, ...data }, '*');
+export function storageStub() {
   // 沙箱里读 localStorage / cookie 会抛错，很多页面脚本因此整段停掉：给一份只在本次打开期间有效的替身
   const mem = () => { const m = new Map(); return { getItem: k => m.has(String(k)) ? m.get(String(k)) : null, setItem: (k, v) => { m.set(String(k), String(v)); }, removeItem: k => { m.delete(String(k)); }, clear: () => m.clear(), key: i => [...m.keys()][i] ?? null, get length() { return m.size; } }; };
   for (const k of ['localStorage', 'sessionStorage']) try { Object.defineProperty(window, k, { value: mem(), configurable: true }); } catch {}
   try { Object.defineProperty(document, 'cookie', { get: () => '', set() {}, configurable: true }); } catch {}
+}
+function pageAgent() {
+  const post = (type, data) => parent.postMessage({ zb: type, ...data }, '*');
   // 页面改地址不该在阅读器的「后退」里留下一步
   for (const k of ['pushState', 'replaceState']) try { history[k] = () => {}; } catch {}
 
@@ -258,7 +260,7 @@ function pageAgent() {
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 }
-export const agentSource = () => `<script>(${pageAgent})();document.currentScript.remove()</script>`;
+export const agentSource = () => `<script>(${storageStub})();(${pageAgent})();document.currentScript.remove()</script>`;
 
 // ---------- 文档 ----------
 const num = (v, a, b) => Number.isFinite(v) ? clamp(v, a, b) : a;

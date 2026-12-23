@@ -123,6 +123,7 @@ class Store extends Emitter {
   authed = false;
   offline = false;
   device = localStorage.getItem('zb-device') || (() => { const d = uid(); localStorage.setItem('zb-device', d); return d; })();
+  #covers = new Set();    // 本机存有封面的书 id
   #dirty = new Set();
   #settingsDirty = false;
   #orderDirty = false;
@@ -133,7 +134,8 @@ class Store extends Emitter {
     for (const [id, st] of await db.entries('state')) this.states.set(id, st);
     const order = await db.get('kv', 'order');
     if (order?.keys) this.order = order;
-    for (const [id, b] of await db.entries('books')) this.books.set(id, { ...b, id, local: true });
+    this.#covers = new Set(await db.keys('covers'));
+    for (const [id, b] of await db.entries('books')) this.books.set(id, { ...b, id, local: true, localCover: this.#covers.has(id) });
     const cached = await db.get('kv', 'catalog');
     if (cached) this.#applyCatalog(cached, false);
     // 先按上次的登录状态出书架，再在后台确认：经 CDN 一次往返要两三秒，不让它挡住启动
@@ -164,7 +166,7 @@ class Store extends Emitter {
     for (const [id, b] of this.books) if (!b.local) this.books.delete(id);
     for (const b of cat.books || []) {
       const local = this.books.get(b.id);
-      this.books.set(b.id, { ...b, cloud: true, local: !!local?.local, localCover: local?.localCover });
+      this.books.set(b.id, { ...b, cloud: true, local: !!local?.local, localCover: this.#covers.has(b.id) });
     }
     this.categories = cat.categories || [];
     if (emit) this.emit('books');
@@ -261,9 +263,9 @@ class Store extends Emitter {
     return { id, existed: false };
   }
   async removeLocal(id) {
-    await db.del('files', id); await db.del('books', id); await db.del('covers', id);
+    await db.del('files', id); await db.del('books', id); await db.del('covers', id); this.#covers.delete(id);
     const b = this.books.get(id);
-    if (b?.cloud) this.books.set(id, { ...b, local: false }); else this.books.delete(id);
+    if (b?.cloud) this.books.set(id, { ...b, local: false, localCover: false }); else this.books.delete(id);
     this.emit('books');
   }
   async updateMeta(id, patch) {
@@ -276,7 +278,7 @@ class Store extends Emitter {
   async localFile(id) { return db.get('files', id); }
   async coverBlob(id) { return db.get('covers', id); }
   async saveCover(id, blob) {
-    await db.put('covers', id, blob);
+    await db.put('covers', id, blob); this.#covers.add(id);
     const b = this.books.get(id); if (b) b.localCover = true;
     if (b?.cloud && !b.cover && this.authed) api.postCover(id, blob);
   }

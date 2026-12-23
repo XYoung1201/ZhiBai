@@ -26,6 +26,7 @@ export const db = {
   get: (s, k) => tx(s, 'readonly', o => o.get(k)),
   put: (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)),
   del: (s, k) => tx(s, 'readwrite', o => o.delete(k)),
+  keys: s => tx(s, 'readonly', o => o.getAllKeys()).then(k => k || []),
   async entries(s) {
     try {
       const db_ = await open();
