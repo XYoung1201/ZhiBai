@@ -46,7 +46,13 @@ const api = {
   setMeta: (id, patch) => api.req('meta/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }),
   remove: id => api.req('book/' + id, { method: 'DELETE' }),
   postCover: (id, blob) => fetch('api/cover/' + id, { method: 'POST', body: blob }).catch(() => {}),
-  fileUrl: id => new URL('api/file/' + id, location.href).href,
+  fileUrl: id => {
+    const url = new URL('api/file/' + id, location.href);
+    const book = store.books.get(id);
+    // 仅为保留书目编号并启用版本标记的长文区分正文缓存。
+    if (book?.versionedFile === true && book.format === 'html' && book.md5) url.searchParams.set('v', book.md5);
+    return url.href;
+  },
   coverUrl: (id, v) => 'api/cover/' + id + (v ? '?v=' + v : ''), // v 随封面文件变化，换封面后不吃浏览器旧缓存
   exists: md5 => api.req('exists?md5=' + md5), // 书库里是否已有这份文件（按整个文件的 MD5）
   // 断线、服务器出错或传输中损坏（MD5 对不上，409）时自动重传一次；服务器按 MD5 去重，重传不会多出一份
