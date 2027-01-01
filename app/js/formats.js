@@ -28,7 +28,7 @@ DOMPurify.addHook?.('uponSanitizeAttribute', (node, data) => {
     const keep = data.attrValue.split(';').map(d => d.split(':').map(s => s?.trim().toLowerCase())).filter(([p, v]) => v && KEEP_STYLE.has(p) && !/url|expression/.test(v));
     data.attrValue = keep.map(([p, v]) => `${p}:${v}`).join(';');
     if (!keep.length) data.keepAttr = false;
-  } else if (data.attrName === 'class' || (node.tagName === 'IMG' && (data.attrName === 'width' || data.attrName === 'height'))) data.keepAttr = false;
+  } else if (data.attrName === 'class' || data.attrName === 'face' /* <font face> 会盖过读者选的字体 */ || (node.tagName === 'IMG' && (data.attrName === 'width' || data.attrName === 'height'))) data.keepAttr = false;
 });
 export function sanitize(html) {
   return DOMPurify.sanitize(html, {

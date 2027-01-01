@@ -2,7 +2,7 @@
 import { esc } from './util.js';
 import { db } from './db.js';
 
-const VERSION = 1;
+const VERSION = 2; // 2：旧浏览器取不到文字时存下过只有标题的空壳，作废重来
 const CJK = /[⺀-鿿豈-﫿＀-￯　-〿]/;
 const END = /[。！？!?…」』”"）)：:；;]$|[^\d.]\.$/;
 const PAGE_NO = /^[\s\d\-–—·.,第页頁ivxlcIVXLC()（）]+$/;
@@ -13,10 +13,10 @@ export async function pdfToBook(pdf, meta, onProgress) {
   let data = await db.get('kv', key).catch(() => null);
   if (!data || data.v !== VERSION || data.n !== pdf.n) {
     data = await extract(pdf, onProgress);
-    db.put('kv', key, data).catch(() => {});
+    if (data.chars) db.put('kv', key, data).catch(() => {}); // 一个字都没取到的不存
   }
   const book = {
-    kind: 'flow', reflow: true, pdf, title: meta.title, author: meta.author || '',
+    kind: 'flow', reflow: true, chars: data.chars, pdf, title: meta.title, author: meta.author || '',
     sections: data.sections.map(s => ({ title: s.title, size: s.html.length, load: async () => s.html })),
     toc: data.toc, resolveLink: async () => null, getCover: async () => null,
     destroy() { book.pdf?.destroy(); },
@@ -51,6 +51,7 @@ async function extract(pdf, onProgress) {
   if (starts[0] !== 0) starts.unshift(0);
 
   const sections = [];
+  let chars = 0;
   let open = null; // 跨页未完的段落
   for (let k = 0; k < starts.length; k++) {
     const p0 = starts[k], p1 = (starts[k + 1] ?? n) - 1, title = titled.get(p0) || '';
@@ -64,6 +65,7 @@ async function extract(pdf, onProgress) {
       const paras = pageBlocks(lines(tc.items), H);
       onProgress?.((p + 1) / n);
       if (!paras.length) continue;
+      for (const b of paras) chars += b.text.length;
       pages.push(p);
       const mark = { mark: 'p' + p };
       let first = true;
@@ -90,7 +92,7 @@ async function extract(pdf, onProgress) {
     if (e.level === minLevel && titled.get(sections[s].p0) === e.label && sections[s].p0 === e.page) toc.push({ label: e.label, level: 1, s });
     else { const pg = sections[s].pages.filter(x => x <= e.page).pop(); toc.push({ label: e.label, level: Math.min(e.level - minLevel + 1, 3), s, key: pg != null ? 'p' + pg : undefined }); }
   }
-  return { v: VERSION, n, sections, toc };
+  return { v: VERSION, n, chars, sections, toc };
 }
 
 function same(a, b) { const f = x => x.replace(/[\s·.:：、第章节]/g, '').toLowerCase(); const x = f(a), y = f(b); return !!x && !!y && (x.includes(y) || y.includes(x)); }

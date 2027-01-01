@@ -3,9 +3,9 @@
 
 :root {
   --font-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
-  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "ZB Serif", "SimSun", serif;
-  --font-display: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "ZB Serif", "STSong", serif;
-  --font-kai: "LXGW WenKai Screen", "Kaiti SC", "STKaiti", "KaiTi", serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "ZB Serif", "ZB Serif Ext", "SimSun", serif;
+  --font-display: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "ZB Serif", "ZB Serif Ext", "STSong", serif;
+  --font-kai: "LXGW WenKai Screen", "ZB Kai Ext", "Kaiti SC", "STKaiti", "KaiTi", "ZB Serif", "ZB Serif Ext", serif;
   --ease: cubic-bezier(.22, .75, .18, 1);
   --ease-water: cubic-bezier(.33, .9, .25, 1);
   --r-sm: 8px; --r-md: 12px; --r-lg: 18px;
@@ -433,9 +433,9 @@ html.calm .ctx-menu { transition: none; }
 @keyframes ripple { 0% { transform: scale(.6); opacity: 1; } 100% { transform: scale(1.25); opacity: 0; } }
 
 /* ================= 阅读器 ================= */
-.reader { position: fixed; inset: 0; z-index: 50; overflow: clip; background: var(--paper); color: var(--page-ink); --r-fs: 19px; --r-lh: 1.8; --r-para: .5em; --r-indent: 2em; --r-align: justify; --r-dim: 0; --r-font: var(--font-serif); }
-.reader[data-font="kai"] { --r-font: var(--font-kai); }
-.reader[data-font="sans"] { --r-font: var(--font-ui); }
+.reader { position: fixed; inset: 0; z-index: 50; overflow: clip; background: var(--paper); color: var(--page-ink); --r-fs: 19px; --r-lh: 1.8; --r-para: .5em; --r-indent: 2em; --r-align: justify; --r-dim: 0; --r-font: var(--font-serif); --r-head: var(--font-display); }
+.reader[data-font="kai"] { --r-font: var(--font-kai); --r-head: var(--font-kai); }
+.reader[data-font="sans"] { --r-font: var(--font-ui); --r-head: var(--font-ui); }
 .reader[data-kind="pdf"] { background: var(--desk); }
 .reader.spread[data-kind="flow"] { background: var(--desk); }
 .reader.nocursor .r-stage { cursor: none; }
@@ -491,7 +491,7 @@ html.calm .ctx-menu { transition: none; }
 .flow-content > :first-child { margin-top: 0; }
 .flow-content p { margin: 0 0 var(--r-para); text-indent: var(--r-indent); }
 .flow-content p:empty { display: none; }
-.flow-content :is(h1, h2, h3, h4, h5, h6) { font-family: var(--font-display); color: var(--page-ink); text-indent: 0; text-align: center; line-height: 1.45; letter-spacing: .05em; break-after: avoid; break-inside: avoid; font-weight: 600; }
+.flow-content :is(h1, h2, h3, h4, h5, h6) { font-family: var(--r-head); color: var(--page-ink); text-indent: 0; text-align: center; line-height: 1.45; letter-spacing: .05em; break-after: avoid; break-inside: avoid; font-weight: 600; }
 .flow-content h1 { font-size: 1.55em; margin: 1.6em 0 1.2em; }
 .flow-content h2 { font-size: 1.36em; margin: 1.4em 0 1em; }
 .flow-content h3 { font-size: 1.16em; margin: 1.3em 0 .8em; text-align: start; }
@@ -521,7 +521,7 @@ html.calm .ctx-menu { transition: none; }
 .flow-content a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted color-mix(in srgb, var(--accent) 60%, transparent); }
 .flow-content sup, .flow-content sub { font-size: .66em; line-height: 0; }
 .flow-content sup a { border: 0; padding: 0 .1em; }
-.flow-content :is(pre, code) { font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace; font-size: .84em; }
+.flow-content :is(pre, code, kbd, samp, tt) { font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace, var(--r-font); font-size: .84em; }
 .flow-content pre { white-space: pre-wrap; text-align: start; background: color-mix(in srgb, var(--page-ink) 5%, transparent); padding: .8em 1em; border-radius: 6px; break-inside: avoid; }
 /* 宽表格在自身内部横向滚动，不把整页撑宽（否则手指一拖整页左右晃） */
 .flow-content table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .86em; margin: 1em 0; break-inside: avoid; touch-action: pan-x pan-y; }
