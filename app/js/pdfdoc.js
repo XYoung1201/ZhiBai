@@ -3,11 +3,13 @@ import { h, clamp } from './util.js';
 import { pageAnnots, importPage, drawNotes } from './annot.js';
 import { colsOf } from './layout.js';
 
+// vendor/ 下的文件在浏览器与 CDN 里按「永不改变」缓存：改过 worker（重跑补丁、升级 pdf.js）就把 v 加一
+export const PDF_WORKER = 'vendor/pdfjs/pdf.worker.min.mjs?v=2';
 let pdfjsP;
 const abs = p => new URL(p, location.href).href;
 export function loadPdfjs() {
   return pdfjsP || (pdfjsP = import('../vendor/pdfjs/pdf.min.mjs').then(m => {
-    m.GlobalWorkerOptions.workerSrc = abs('vendor/pdfjs/pdf.worker.min.mjs');
+    m.GlobalWorkerOptions.workerSrc = abs(PDF_WORKER);
     return m;
   }));
 }

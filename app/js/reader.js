@@ -13,6 +13,7 @@ import { fragmentToMarkdown, texOf, copyText, makeZip, saveBlob } from './mdcopy
 import { autoMode, autoFontSize, colsOf } from './layout.js';
 import { source as cacheSource, fetchBook, prefetch, cachedBlob, lazyFile } from './cache.js';
 import { remoteTextBook } from './remotetext.js';
+import { checkFonts } from './fonts.js';
 import { openMenu, closeMenu, nativeWanted, fromTouch } from './ctxmenu.js';
 
 // 按需读块即可打开的格式（解析器只读用到的部分）
@@ -72,13 +73,14 @@ export class Reader {
       doc.setNotes(this.notes);
       this.toc = doc.kind === 'pdf' ? await doc.toc() : doc.book.toc;
       let saved = store.state(book.id).progress?.pos;
-      if (doc.book?.reflow && saved && saved.s == null && saved.page != null) saved = await doc.book.anchorOfPage(doc, saved.page);
+      if (doc.book?.reflow && saved && saved.s == null && saved.page != null) { this.#layoutDoc(); saved = await doc.book.anchorOfPage(doc, saved.page); }
       // 同一篇长文在「网页」与「重排」之间切换过：两种位置记法不同，按进度换算
       if (book.format === 'html' && saved && !!saved.web !== (doc.kind === 'html')) { this.#layoutDoc(); saved = await doc.anchorOfProgress(store.state(book.id).progress?.pct || 0); }
       await this.#mountView(saved);
       if (token !== this.token) return;
       this.root.classList.remove('loading');
       onFirstPaint?.();
+      checkFonts();
       this.#startSession();
       this.#scanAnnots();
       if (doc.kind === 'pdf' && cropOn()) doc.computeCrop(this.anchor?.page).then(() => { if (this.doc === doc && doc.crop && !this.#isScroll()) this.#mountView(this.anchor); });
@@ -125,7 +127,7 @@ export class Reader {
       if (!book.cover && !book.localCover) pdf.coverBlob().then(c => c && store.saveCover(book.id, c).then(() => store.emit('books'))).catch(() => {});
       if (!store.pref(book.id).reflow) return pdf;
       const fb = await pdfToBook(pdf, book, f => progress(f, '重排'));
-      if (fb.sections.reduce((a, x) => a + x.size, 0) < pdf.n * 20) { // 几乎没有文字：其实是扫描版
+      if (fb.chars < pdf.n * 8) { // 几乎没有文字：其实是扫描版
         store.setPref(book.id, { reflow: false }); toast('这份 PDF 是扫描图像，已回到原版'); return pdf;
       }
       return new FlowDoc(fb, this.stage);
@@ -635,14 +637,14 @@ export class Reader {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.#closeEditor(null); }
     };
-    this.editing = true;
+    this.editing = true; this.onLayer?.();
     this.root.classList.add('editing');
     requestAnimationFrame(() => { ed.classList.add('show'); grow(); quote?.classList.toggle('long', quote.scrollHeight > quote.clientHeight + 4); input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length); });
     return new Promise(r => { this.editDone = r; });
   }
   #closeEditor(result) {
     if (!this.editing) return;
-    this.editing = false;
+    this.editing = false; this.onLayer?.();
     this.ui.editor.classList.remove('show'); this.root.classList.remove('editing');
     const r = this.editDone; this.editDone = null; r?.(result);
   }
@@ -735,10 +737,15 @@ export class Reader {
     if (name === 'more') this.#renderMorePanel();
     el.classList.add('open');
     if (name === 'search') setTimeout(() => this.ui.q.focus(), 60);
+    this.onLayer?.();
   }
+  // 浮在书页上的一层（面板、写笔记）：按返回时先收它，见 main.js
+  get layered() { return !!(this.sheet || this.editing); }
+  dismissLayer() { if (this.editing) this.#closeEditor(null); else this.#closeSheets(); }
   #closeSheets(keepChrome) {
     for (const k of ['toc', 'type', 'search', 'more']) this.ui[k + 'Sheet']?.classList.remove('open');
     this.sheet = null; this.root.classList.remove('sheet-open');
+    this.onLayer?.();
     if (!keepChrome && this.root.classList.contains('chrome') && isTouch) {}
   }
 
